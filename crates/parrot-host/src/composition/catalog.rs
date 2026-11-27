@@ -82,6 +82,7 @@ pub struct Output {
     pub outcome: FileToolOutcome,
     pub yielded_process: Option<YieldedShellProcess>,
     pub display_result: Option<String>,
+    pub presentation: parrot_domain::contracts::tools::ToolOutputPresentation,
 }
 
 impl From<String> for Output {
@@ -93,6 +94,7 @@ impl From<String> for Output {
             outcome: FileToolOutcome::Finished,
             yielded_process: None,
             display_result: None,
+            presentation: parrot_domain::contracts::tools::ToolOutputPresentation::Bounded,
         }
     }
 }
@@ -105,6 +107,7 @@ impl From<files::FileToolResult> for Output {
             outcome: result.outcome,
             yielded_process: None,
             display_result: result.display_result,
+            presentation: parrot_domain::contracts::tools::ToolOutputPresentation::Bounded,
         }
     }
 }
@@ -112,6 +115,7 @@ impl From<parrot_tools_process::process::tools::ProcessToolResult> for Output {
     fn from(result: parrot_tools_process::process::tools::ProcessToolResult) -> Self {
         Self {
             yielded_process: result.yielded_process,
+            presentation: result.presentation,
             ..result.text.into()
         }
     }
@@ -197,6 +201,7 @@ impl From<McpToolOutcome> for Output {
             outcome: FileToolOutcome::Finished,
             yielded_process: None,
             display_result: None,
+            presentation: parrot_domain::contracts::tools::ToolOutputPresentation::Bounded,
         }
     }
 }
@@ -492,6 +497,7 @@ impl<S: AccessSnapshot + 'static> Tool for CodemodeBinding<S> {
                     outcome: files::FileToolOutcome::Finished,
                     yielded_process: None,
                     display_result: output.display_result,
+                    presentation: parrot_domain::contracts::tools::ToolOutputPresentation::Bounded,
                 })
                 .map_err(|error| match error {
                     OperationError::Cancelled => OperationError::Cancelled,

@@ -510,6 +510,7 @@ impl NaturalExecution {
             stderr: String::new(),
             blob_path: self.blob_path.clone(),
             spill_preview: self.spill_preview.clone(),
+            assessed_output: None,
             blob_metadata: self.blob_metadata,
             spill_limit: 2048,
         }

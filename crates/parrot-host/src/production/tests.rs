@@ -142,6 +142,7 @@ impl Fixture {
                     .unwrap(),
                 ),
                 command_classifier: None,
+                output_assessor: None,
                 diagnostics: self.diagnostics.clone(),
                 owner_runtime: tokio::runtime::Handle::current(),
             },

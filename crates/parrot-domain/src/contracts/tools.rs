@@ -9,6 +9,14 @@ pub enum ParallelSafety {
     ParallelSafe,
 }
 
+/// Controls whether generic spilling may replace a tool's selected output.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ToolOutputPresentation {
+    #[default]
+    Bounded,
+    AssessedProcessOutput,
+}
+
 /// No default parallel safety or default successful execution. T47 captures
 /// security at every invocation start and keeps ordered results across contiguous
 /// parallel-safe batches; it must not hold blocking guards through await.

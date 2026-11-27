@@ -251,6 +251,7 @@ pub struct RuntimeSettings {
     pub tool_output_spill_limit_bytes: i32,
     /// Inline process output above this byte count spills to a blob file.
     pub process_output_spill_limit_bytes: i32,
+    pub process_output_usefulness_enabled: bool,
     /// Number of previous steps that must repeat exactly, with no user steer and
     /// no wait or monitor tool call, before core steers a stall notice.
     pub stall_steps: i32,
@@ -322,6 +323,11 @@ impl RuntimeSettings {
             } else {
                 2 * 1024
             };
+        let process_output_usefulness_enabled = match root.get("process_output_usefulness_enabled")
+        {
+            Some(value) => boolean(Some(value), "process_output_usefulness_enabled")?,
+            None => true,
+        };
         let stall_steps = if root.get("stall_steps").is_some() {
             positive_integer(root, "stall_steps", "stall_steps")?
         } else {
@@ -378,6 +384,7 @@ impl RuntimeSettings {
             exec_command_yield_after_ms,
             tool_output_spill_limit_bytes,
             process_output_spill_limit_bytes,
+            process_output_usefulness_enabled,
             request_limits,
             web_fetch_allow_private,
             image_upload,
@@ -447,6 +454,7 @@ impl RuntimeSettings {
             "execCommandYieldAfterMs":self.exec_command_yield_after_ms,
             "toolOutputSpillLimitBytes":self.tool_output_spill_limit_bytes,
             "processOutputSpillLimitBytes":self.process_output_spill_limit_bytes,
+            "processOutputUsefulnessEnabled":self.process_output_usefulness_enabled,
             "requestLimits":{"imageBytesPerToolCycle":self.request_limits.image_bytes_per_tool_cycle,"imageBytesPerRead":self.request_limits.image_bytes_per_read,"providerRequestBytes":self.request_limits.provider_request_bytes},
             "webFetch":{"allowPrivate":self.web_fetch_allow_private},"imageUpload":upload,
             "mcp":mcp,

@@ -14,7 +14,7 @@ use parrot_foundation::{
     oauth::{ApiKeyEnvironment, CredentialStorage, OAuthClient},
 };
 use parrot_provider::{
-    decisions::DecisionClassifierSource,
+    decisions::{DecisionClassifierSource, DecisionOutputAssessorSource},
     http_stream::{HttpError, ProviderHttpClient, ProviderHttpClientCatalog, ReqwestTransport},
     image_generation::bucket::{CredentialSource, StoredCredential, SystemClock},
     routing::{
@@ -30,6 +30,26 @@ use parrot_provider::{
 use parrot_runtime::agent_turn::lifecycle::Signal;
 
 use super::{DispatchError, EXIT_SUCCESS};
+
+struct ConfiguredOutputAssessor {
+    source: DecisionOutputAssessorSource,
+    settings: ModelSettings,
+}
+impl parrot_domain::contracts::process_output::ProcessOutputAssessorResolver
+    for ConfiguredOutputAssessor
+{
+    fn resolve(
+        &self,
+        model: &str,
+    ) -> Result<
+        Option<Arc<dyn parrot_domain::contracts::process_output::ProcessOutputAssessor>>,
+        String,
+    > {
+        self.source
+            .resolve_for_model(&self.settings, model)
+            .map_err(|error| error.to_string())
+    }
+}
 
 struct ConfiguredDecisionClassifier {
     source: DecisionClassifierSource,
@@ -83,6 +103,23 @@ impl ProviderCatalog {
         };
         Ok(Arc::new(ConfiguredDecisionClassifier {
             source: DecisionClassifierSource::new(self.credentials.clone(), clients),
+            settings,
+        }))
+    }
+
+    pub fn output_assessor_resolver(
+        &self,
+        settings: ModelSettings,
+    ) -> Result<
+        Arc<dyn parrot_domain::contracts::process_output::ProcessOutputAssessorResolver>,
+        DispatchError,
+    > {
+        let clients = self
+            .clients
+            .clone()
+            .ok_or_else(|| DispatchError::Command("the provider catalog is closed".into()))?;
+        Ok(Arc::new(ConfiguredOutputAssessor {
+            source: DecisionOutputAssessorSource::new(self.credentials.clone(), clients),
             settings,
         }))
     }

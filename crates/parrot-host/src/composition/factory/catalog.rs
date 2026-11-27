@@ -161,6 +161,7 @@ fn invocation_to_catalog(invocation: ToolInvocation) -> catalog::Invocation {
 fn output_to_runtime(output: catalog::Output) -> ToolOutput {
     ToolOutput {
         text: output.text,
+        presentation: output.presentation,
         image_artifacts: output.image_artifacts,
         steers: output.steers,
         yielded_process: output.yielded_process.map(|process| {

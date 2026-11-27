@@ -36,10 +36,10 @@ impl DecisionsQuestion {
 
 /// The decisions request envelope: typed questions evaluated against the state.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct DecisionsRequest {
+pub struct DecisionsRequest<S = serde_json::Value> {
     pub model: String,
     pub questions: BTreeMap<String, DecisionsQuestion>,
-    pub state: serde_json::Value,
+    pub state: S,
 }
 
 /// One answer per question. A boolean answer carries the probability of the

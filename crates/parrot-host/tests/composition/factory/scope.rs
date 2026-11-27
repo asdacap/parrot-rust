@@ -962,6 +962,7 @@ impl Fixture {
             permissions: durable_permission_factory(None, Arc::new(Diagnostics)),
             command_permissions: durable_command_permission_factory(None, Arc::new(Diagnostics)),
             command_classifier: None,
+            output_assessor: None,
             safety_classifier_defaults: (
                 configuration.models.safety_classifier.enabled,
                 configuration.models.decision_model.clone(),
@@ -2834,6 +2835,7 @@ mod integrated_adapters;
 mod integrated_rpc;
 mod original_adapters_v8;
 mod original_rpc_v8;
+mod output_selection;
 mod progress;
 mod progress_acceptance;
 mod progress_interrupt;

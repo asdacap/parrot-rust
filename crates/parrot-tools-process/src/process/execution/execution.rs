@@ -37,6 +37,7 @@ pub struct ProcessResult {
     pub stderr: String,
     pub blob_path: Option<PathBuf>,
     pub spill_preview: Option<OutputPreview>,
+    pub assessed_output: Option<String>,
     pub blob_metadata: Option<BlobMetadata>,
     pub spill_limit: usize,
 }
@@ -776,6 +777,7 @@ fn format_result(
         stderr: stderr.text(),
         blob_path: None,
         spill_preview: None,
+        assessed_output: None,
         blob_metadata: None,
         spill_limit,
     };

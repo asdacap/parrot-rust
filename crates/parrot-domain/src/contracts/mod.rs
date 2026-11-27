@@ -15,6 +15,7 @@ pub mod filesystem;
 pub mod interactions;
 pub mod packaged_files;
 pub mod paths;
+pub mod process_output;
 pub mod progress;
 pub mod runtime;
 pub mod safety;

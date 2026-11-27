@@ -588,6 +588,7 @@ impl Rpc {
             permissions: durable_permission_factory(None, Arc::new(Diagnostics)),
             command_permissions: durable_command_permission_factory(None, Arc::new(Diagnostics)),
             command_classifier: None,
+            output_assessor: None,
             safety_classifier_defaults: {
                 let configuration = configuration.lock().unwrap();
                 (

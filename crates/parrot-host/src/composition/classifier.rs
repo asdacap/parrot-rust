@@ -222,3 +222,55 @@ mod tests {
         assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
     }
 }
+
+/// Resolves the session's live decision model independently of safety enablement.
+pub struct DynamicProcessOutputAssessorSource {
+    setting: Arc<SafetyClassifierSetting>,
+    resolver: Arc<dyn parrot_domain::contracts::process_output::ProcessOutputAssessorResolver>,
+}
+impl DynamicProcessOutputAssessorSource {
+    pub fn new(
+        setting: Arc<SafetyClassifierSetting>,
+        resolver: Arc<dyn parrot_domain::contracts::process_output::ProcessOutputAssessorResolver>,
+    ) -> Self {
+        Self { setting, resolver }
+    }
+}
+impl parrot_domain::contracts::process_output::ProcessOutputAssessorSource
+    for DynamicProcessOutputAssessorSource
+{
+    fn resolve(
+        &self,
+    ) -> Result<
+        Option<Arc<dyn parrot_domain::contracts::process_output::ProcessOutputAssessor>>,
+        String,
+    > {
+        self.resolver.resolve(&self.setting.model())
+    }
+}
+
+#[cfg(test)]
+mod output_assessor_tests {
+    use super::*;
+    use parrot_domain::contracts::process_output::{
+        ProcessOutputAssessor, ProcessOutputAssessorResolver, ProcessOutputAssessorSource,
+    };
+    #[derive(Default)]
+    struct Resolver(Mutex<Vec<String>>);
+    impl ProcessOutputAssessorResolver for Resolver {
+        fn resolve(&self, model: &str) -> Result<Option<Arc<dyn ProcessOutputAssessor>>, String> {
+            self.0.lock().unwrap().push(model.to_owned());
+            Ok(None)
+        }
+    }
+    #[test]
+    fn output_assessor_follows_live_model_with_safety_disabled() {
+        let setting = Arc::new(SafetyClassifierSetting::new(false, "first/model"));
+        let resolver = Arc::new(Resolver::default());
+        let source = DynamicProcessOutputAssessorSource::new(setting.clone(), resolver.clone());
+        assert!(source.resolve().unwrap().is_none());
+        setting.set_model("second/model");
+        assert!(source.resolve().unwrap().is_none());
+        assert_eq!(*resolver.0.lock().unwrap(), ["first/model", "second/model"]);
+    }
+}

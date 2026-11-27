@@ -61,6 +61,15 @@ pub trait ProcessReport: Send + Sync {
         execution: Arc<dyn Execution>,
         lifetime: &'a dyn Cancellation,
     ) -> BoxFuture<'a, io::Result<()>>;
+    /// Prepares terminal output before it is consumed or delivered.
+    fn prepare_result<'a>(
+        &'a self,
+        _: &'a str,
+        result: ProcessResult,
+        _: &'a dyn Cancellation,
+    ) -> BoxFuture<'a, io::Result<ProcessResult>> {
+        Box::pin(async move { Ok(result) })
+    }
     /// Renders a response without changing the captured process result.
     fn format_result(&self, result: &ProcessResult) -> io::Result<String> {
         Ok(result.format())
@@ -134,6 +143,7 @@ struct State {
     cursor: u64,
     completed: Option<Result<(), Failure>>,
     observation: Option<Result<(), Failure>>,
+    prepared: Option<Result<(u64, ProcessResult), Failure>>,
 }
 
 #[derive(Default)]
@@ -141,6 +151,11 @@ struct Settlement {
     tasks: Vec<JoinHandle<io::Result<()>>>,
     failure: Option<Failure>,
     result: Option<Result<(), Failure>>,
+}
+
+#[derive(Default)]
+struct Preparation {
+    task: Option<JoinHandle<io::Result<(u64, ProcessResult)>>>,
 }
 
 pub struct ManagedShellProcess {
@@ -156,6 +171,7 @@ pub struct ManagedShellProcess {
     changed: Notify,
     settlement: AsyncMutex<Settlement>,
     retirement: Mutex<Option<JoinHandle<io::Result<()>>>>,
+    preparation: AsyncMutex<Preparation>,
 }
 
 impl ManagedShellProcess {
@@ -185,6 +201,7 @@ impl ManagedShellProcess {
             changed: Notify::new(),
             settlement: AsyncMutex::new(Settlement::default()),
             retirement: Mutex::new(None),
+            preparation: AsyncMutex::new(Preparation::default()),
         });
         // Construction is synchronous: no caller can settle between spawning and
         // installing these handles. A dropped observation never drops a handle.
@@ -360,6 +377,7 @@ impl ManagedShellProcess {
         if state.retired {
             return;
         }
+        state.prepared = None;
         state.retired = true;
         state.claimed = false;
         let mut retained = self.execution.lock().expect("process execution");
@@ -375,18 +393,69 @@ impl ManagedShellProcess {
         self.changed.notify_waiters();
     }
 
-    fn commit_completed(&self) -> io::Result<ShellWaitResult> {
+    async fn prepare_completed(&self) -> io::Result<(u64, ProcessResult)> {
+        let mut preparation = self.preparation.lock().await;
+        {
+            let state = self.inner.lock().expect("process state");
+            if state.retired {
+                return Err(delivered(self.name()));
+            }
+            if let Some(result) = &state.prepared {
+                return result.as_ref().cloned().map_err(Failure::error);
+            }
+        }
+        if preparation.task.is_none() {
+            let cursor = self.inner.lock().expect("process state").cursor;
+            let (cursor, result) = self.execution()?.read_result(cursor)?;
+            let report = self.report.clone();
+            let command = self.state.command.clone();
+            let lifetime = self.lifetime.clone();
+            preparation.task = Some(tokio::spawn(async move {
+                let result = report
+                    .prepare_result(&command, result, lifetime.as_ref())
+                    .await?;
+                Ok((cursor, result))
+            }));
+        }
+        let task = preparation.task.as_mut().expect("retained preparation");
+        let result = match task.await {
+            Ok(result) => result,
+            Err(error) => Err(io::Error::other(error.to_string())),
+        };
+        preparation.task = None;
         let mut state = self.inner.lock().expect("process state");
-        if state.retired {
-            return Err(delivered(self.name()));
+        state.prepared = Some(result.map_err(|error| Failure::capture(&error)));
+        state
+            .prepared
+            .as_ref()
+            .expect("prepared output")
+            .as_ref()
+            .cloned()
+            .map_err(Failure::error)
+    }
+
+    async fn commit_completed(
+        &self,
+        cancellation: &dyn Cancellation,
+    ) -> io::Result<ShellWaitResult> {
+        {
+            let mut state = self.inner.lock().expect("process state");
+            if state.retired {
+                return Err(delivered(self.name()));
+            }
+            if let Some(Err(error)) = &state.completed {
+                let error = error.error();
+                self.retire_locked(&mut state);
+                return Err(error);
+            }
         }
-        if let Some(Err(error)) = &state.completed {
-            let error = error.error();
-            self.retire_locked(&mut state);
-            return Err(error);
-        }
-        let read = self.execution()?.read_result(state.cursor);
-        match read {
+        let prepared = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(cancelled()),
+            result = self.prepare_completed() => result,
+        };
+        let mut state = self.inner.lock().expect("process state");
+        match prepared {
             Ok((cursor, result)) => {
                 state.cursor = cursor;
                 self.retire_locked(&mut state);
@@ -405,26 +474,32 @@ impl ManagedShellProcess {
         }
     }
 
-    fn commit_running(&self) -> io::Result<ShellWaitResult> {
-        let mut state = self.inner.lock().expect("process state");
-        if state.completed.is_some() {
-            drop(state);
-            return self.commit_completed();
+    async fn commit_running(&self, cancellation: &dyn Cancellation) -> io::Result<ShellWaitResult> {
+        let running = {
+            let mut state = self.inner.lock().expect("process state");
+            if state.completed.is_some() {
+                None
+            } else {
+                let (cursor, output) = self.execution()?.read_transcript(state.cursor)?;
+                let yielded = self.yielded();
+                state.cursor = cursor;
+                state.claimed = false;
+                Some(ShellWaitResult {
+                    name: self.name().into(),
+                    running: true,
+                    output,
+                    result: None,
+                    yielded_process: Some(yielded),
+                })
+            }
+        };
+        if let Some(result) = running {
+            self.changed.notify_waiters();
+            self.diagnostic("yield", "running", None);
+            Ok(result)
+        } else {
+            self.commit_completed(cancellation).await
         }
-        let (cursor, output) = self.execution()?.read_transcript(state.cursor)?;
-        let yielded = self.yielded();
-        state.cursor = cursor;
-        state.claimed = false;
-        drop(state);
-        self.changed.notify_waiters();
-        self.diagnostic("yield", "running", None);
-        Ok(ShellWaitResult {
-            name: self.name().into(),
-            running: true,
-            output,
-            result: None,
-            yielded_process: Some(yielded),
-        })
     }
 
     async fn deliver_when_unclaimed(self: Arc<Self>) -> io::Result<()> {
@@ -471,9 +546,8 @@ impl ManagedShellProcess {
             let output = if let Some(error) = failed {
                 error
             } else {
-                let state = self.inner.lock().expect("process state");
-                let start_cursor = state.cursor;
-                let (cursor, result) = self.execution()?.read_result(start_cursor)?;
+                let start_cursor = self.inner.lock().expect("process state").cursor;
+                let (cursor, result) = self.prepare_completed().await?;
                 let output = self.report.format_result(&result)?;
                 speculative = Some((start_cursor, cursor, result));
                 output
@@ -557,6 +631,20 @@ impl ManagedShellProcess {
             }
             settlement.tasks.pop();
         }
+        {
+            let mut preparation = self.preparation.lock().await;
+            if let Some(task) = preparation.task.as_mut() {
+                let result = match task.await {
+                    Ok(result) => result,
+                    Err(error) => Err(io::Error::other(error.to_string())),
+                };
+                preparation.task = None;
+                let mut state = self.inner.lock().expect("process state");
+                if !state.retired {
+                    state.prepared = Some(result.map_err(|error| Failure::capture(&error)));
+                }
+            }
+        }
         let execution = self.execution.lock().expect("process execution").clone();
         if let Some(execution) = execution
             && let Err(error) = execution.settle().await
@@ -617,10 +705,14 @@ impl ClaimedProcess {
             }
         };
         let result = if completed {
-            self.process.commit_completed()
+            self.process.commit_completed(cancellation).await
         } else {
-            self.process.commit_running()
+            self.process.commit_running(cancellation).await
         };
+        if matches!(&result, Err(error) if error.kind() == io::ErrorKind::Interrupted && cancellation.is_cancelled())
+        {
+            return result;
+        }
         if result.is_err() {
             let mut state = self.process.inner.lock().expect("process state");
             self.process.retire_locked(&mut state);

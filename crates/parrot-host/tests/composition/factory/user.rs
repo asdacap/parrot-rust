@@ -606,6 +606,7 @@ async fn actual_histories(lease: Arc<SessionResourceLease>) -> Histories<TestSec
         permissions,
         command_permissions,
         command_classifier: None,
+        output_assessor: None,
         safety: Arc::new(
             crate::composition::classifier::SafetyClassifierSetting::new(
                 true,

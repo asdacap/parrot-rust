@@ -60,3 +60,85 @@ fn failed_safety_classifier_write_does_not_change_the_in_memory_setting() {
     );
     assert!(configuration.models.safety_classifier.enabled);
 }
+
+#[test]
+fn output_usefulness_flag_defaults_enabled_and_can_be_disabled() {
+    let fixture = ConfigFixture::new();
+    assert!(
+        fixture
+            .configured("")
+            .unwrap()
+            .runtime
+            .process_output_usefulness_enabled
+    );
+    assert!(
+        !fixture
+            .configured("process_output_usefulness_enabled: false\n")
+            .unwrap()
+            .runtime
+            .process_output_usefulness_enabled
+    );
+    assert!(
+        fixture
+            .configured("process_output_usefulness_enabled: true\n")
+            .unwrap()
+            .runtime
+            .process_output_usefulness_enabled
+    );
+    assert!(
+        fixture
+            .configured("process_output_usefulness_enabled: invalid\n")
+            .is_err()
+    );
+    let configuration = fixture.configured("process_output_usefulness:\n  head_instructions: custom head\n  tail_instructions: custom tail\n  middle_instructions: custom middle\n  useful_criteria: keep\n  not_useful_criteria: omit\n").unwrap();
+    assert_eq!(
+        configuration
+            .models
+            .process_output_usefulness
+            .head_instructions,
+        "custom head"
+    );
+    assert_eq!(
+        configuration
+            .models
+            .process_output_usefulness
+            .tail_instructions,
+        "custom tail"
+    );
+    assert_eq!(
+        configuration
+            .models
+            .process_output_usefulness
+            .middle_instructions,
+        "custom middle"
+    );
+    assert_eq!(
+        configuration
+            .models
+            .process_output_usefulness
+            .useful_criteria,
+        "keep"
+    );
+    assert_eq!(
+        configuration
+            .models
+            .process_output_usefulness
+            .not_useful_criteria,
+        "omit"
+    );
+}
+
+#[test]
+fn output_usefulness_missing_runtime_key_defaults_enabled() {
+    let mut root = parrot_foundation::config::configuration::source_predefined_content().unwrap();
+    root.remove("process_output_usefulness_enabled");
+    assert!(
+        parrot_foundation::config::runtime::RuntimeSettings::read(
+            &root,
+            &parrot_foundation::config::node::Node::mapping(Vec::new()),
+            &super::fixtures::environment()
+        )
+        .unwrap()
+        .process_output_usefulness_enabled
+    );
+}
