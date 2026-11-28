@@ -5,9 +5,11 @@
 //! replace the native execution/ownership implementations.
 
 pub mod input;
+mod sleep_filter;
 
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use parrot_domain::contracts::async_ops::{BoxFuture, Cancellation, OperationError};
@@ -67,6 +69,37 @@ pub trait SteerSignal: Send + Sync {
     fn wait<'c>(&self, cancellation: &'c dyn Cancellation) -> BoxFuture<'c, ()>;
 }
 
+pub struct ExecCommandPolicy {
+    reject_sleep: bool,
+    strip_leading_sleep: bool,
+    redundant_cd_tipped: AtomicBool,
+}
+
+impl ExecCommandPolicy {
+    pub fn new(reject_sleep: bool, strip_leading_sleep: bool) -> Self {
+        Self {
+            reject_sleep,
+            strip_leading_sleep,
+            redundant_cd_tipped: AtomicBool::new(false),
+        }
+    }
+
+    fn steer_redundant_cd(
+        &self,
+        target: &str,
+        templates: &PromptTemplateCatalog,
+    ) -> io::Result<Vec<String>> {
+        if self.redundant_cd_tipped.swap(true, Ordering::Relaxed) {
+            return Ok(Vec::new());
+        }
+        Ok(vec![render(
+            templates,
+            "exec-command.redundant-cd",
+            &[("target", target)],
+        )?])
+    }
+}
+
 pub struct ProcessToolServices<L: CapturedProcessLauncher<Request = CommandRequest>> {
     pub owner: Arc<ShellProcessOwner>,
     pub agent: ProcessAgent,
@@ -75,6 +108,7 @@ pub struct ProcessToolServices<L: CapturedProcessLauncher<Request = CommandReque
     pub workspace: Arc<dyn ProcessWorkspace>,
     pub read_only_prefixes: Vec<String>,
     pub exec_command_yield_after: Duration,
+    pub exec_command_policy: Arc<ExecCommandPolicy>,
     pub steer: Arc<dyn SteerSignal>,
     pub monitor_sink: Arc<dyn MonitorSink>,
     /// Present only when the command safety classifier is enabled and
@@ -131,6 +165,7 @@ impl ProcessInvocation {
 
 pub struct ProcessToolResult {
     pub text: String,
+    pub steers: Vec<String>,
     pub yielded_process: Option<YieldedShellProcess>,
 }
 
@@ -138,6 +173,7 @@ impl ProcessToolResult {
     fn text(text: String) -> Self {
         Self {
             text,
+            steers: Vec::new(),
             yielded_process: None,
         }
     }
@@ -261,15 +297,18 @@ where
                 if name.as_deref() == Some("") {
                     return self.error(invocation, "process name must not be empty");
                 }
-                if let Some(target) = redundant_cd(&input.command, self.services.workspace.as_ref())
-                {
-                    return self.error(invocation, &format!("The current directory is already '{target}'. Do not change to that directory again. This saves tokens."));
-                }
-                if leading_sleep(&input.command) {
+                let filtered_command = if self.services.exec_command_policy.strip_leading_sleep {
+                    sleep_filter::filter_leading_sleep(&input.command)?
+                } else {
+                    None
+                };
+                let command = filtered_command.as_deref().unwrap_or(&input.command);
+                let redundant_cd_target = redundant_cd(command, self.services.workspace.as_ref());
+                if self.services.exec_command_policy.reject_sleep && leading_sleep(command) {
                     return self.error(invocation, "Do not start an exec_command command with 'sleep'. Use the wait tool to pause instead.");
                 }
                 if let Some(gate) = &self.services.safety_gate
-                    && let Err(refusal) = gate.check(&input.command, cancellation).await
+                    && let Err(refusal) = gate.check(command, cancellation).await
                 {
                     return self.error(
                         invocation,
@@ -284,7 +323,7 @@ where
                         invocation,
                         StartInput {
                             name,
-                            command: input.command,
+                            command: command.to_owned(),
                             description: input.description.unwrap_or_default(),
                             environment: input.environment.into_iter().collect(),
                             terminal_mode: if input.tty {
@@ -316,8 +355,23 @@ where
                     Some(result) => report.format_result(result)?,
                     None => outcome.format(&invocation.prompt_templates)?,
                 };
+                let mut steers = if let Some(target) = redundant_cd_target {
+                    self.services
+                        .exec_command_policy
+                        .steer_redundant_cd(&target, &invocation.prompt_templates)?
+                } else {
+                    Vec::new()
+                };
+                if filtered_command.is_some() {
+                    steers.push(render(
+                        &invocation.prompt_templates,
+                        "exec-command.sleep-filtered",
+                        &[],
+                    )?);
+                }
                 Ok(ProcessToolResult {
                     text,
+                    steers,
                     yielded_process: outcome.yielded_process,
                 })
             }
@@ -422,6 +476,7 @@ where
                 )?;
                 Ok(ProcessToolResult {
                     text,
+                    steers: Vec::new(),
                     yielded_process: Some(yielded),
                 })
             }

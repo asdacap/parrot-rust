@@ -212,6 +212,14 @@ prompt_templates:
     template: 'Copied {bytes} bytes to the clipboard.'
     allowed_arguments: [bytes]
     required_arguments: [bytes]
+  exec-command.sleep-filtered:
+    template: 'The leading sleep command was filtered. Use the wait tool instead.'
+    allowed_arguments: []
+    required_arguments: []
+  exec-command.redundant-cd:
+    template: 'The current directory is already {target}. Do not start exec_command with cd to that directory. It consumes tokens unnecessarily. The command was still executed. This reminder is sent only once per agent session.'
+    allowed_arguments: [target]
+    required_arguments: [target]
   exec-command.stderr-summary:
     template: '<{line_count} lines omitted to save context>'
     allowed_arguments: [line_count]

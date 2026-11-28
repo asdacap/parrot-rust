@@ -203,6 +203,12 @@ agent_ask_timeout_ms: 300000
 # Milliseconds exec_command waits before yielding when run_async is false or omitted.
 exec_command_yield_after_ms: 300000
 
+# Reject exec_command commands that begin with a sleep invocation.
+exec_command_reject_sleep: true
+
+# Strip a leading sleep invocation from exec_command commands.
+exec_command_strip_leading_sleep: true
+
 # Byte limit above which a rendered tool result spills to a saved file with a
 # first/last-lines preview instead of staying inline.
 tool_output_spill_limit_bytes: 65536
@@ -399,6 +405,9 @@ tools:
       - new_string
       additionalProperties: false
   exec_command:
+    description: >-
+      Do not start a command with cd to the current workspace root, including
+      cd ., cd "$WORKDIR", or an equivalent path. Commands already start there.
     parameters:
       type: object
       properties:
@@ -724,8 +733,9 @@ tools:
   wait:
     description: >-
       Wait for incoming activity. The call returns early when a message arrives, a child agent completes,
-      an AgentTask graph completes, or a process completes. Do not use the sleep shell command.
-      Use this tool instead of the `sleep` command.
+      an AgentTask graph completes, or a process completes. When exec_command_reject_sleep is enabled,
+      do not use the sleep shell command. When exec_command_reject_sleep is enabled, use this tool
+      instead of the `sleep` command.
     parameters:
       type: object
       properties:

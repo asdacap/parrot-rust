@@ -16,6 +16,17 @@ use std::{
 
 const REMOVED_QUEUE_TOOLS: [&str; 4] = ["queue_create", "queue_info", "queue_push", "queue_take"];
 
+#[test]
+fn process_result_preserves_steers_for_tool_settlement() {
+    let output = catalog::Output::from(parrot_tools_process::process::tools::ProcessToolResult {
+        text: "command output".into(),
+        steers: vec!["command advisory".into()],
+        yielded_process: None,
+    });
+    assert_eq!(output.text, "command output");
+    assert_eq!(output.steers, ["command advisory"]);
+}
+
 #[tokio::test]
 async fn native_configuration_and_retained_factories_preserve_evolved_source_order_and_definitions()
 {

@@ -247,6 +247,8 @@ pub struct RuntimeSettings {
     pub user_input_timeout_ms: i32,
     pub agent_ask_timeout_ms: i32,
     pub exec_command_yield_after_ms: i32,
+    pub exec_command_reject_sleep: bool,
+    pub exec_command_strip_leading_sleep: bool,
     /// Rendered tool result text above this byte count spills to a blob file.
     pub tool_output_spill_limit_bytes: i32,
     /// Inline process output above this byte count spills to a blob file.
@@ -303,6 +305,16 @@ impl RuntimeSettings {
             "exec_command_yield_after_ms",
             "exec_command_yield_after_ms",
         )?;
+        let exec_command_reject_sleep = root
+            .get("exec_command_reject_sleep")
+            .map(|value| boolean(Some(value), "exec_command_reject_sleep"))
+            .transpose()?
+            .unwrap_or(true);
+        let exec_command_strip_leading_sleep = root
+            .get("exec_command_strip_leading_sleep")
+            .map(|value| boolean(Some(value), "exec_command_strip_leading_sleep"))
+            .transpose()?
+            .unwrap_or(false);
         let tool_output_spill_limit_bytes = if root.get("tool_output_spill_limit_bytes").is_some() {
             positive_integer(
                 root,
@@ -376,6 +388,8 @@ impl RuntimeSettings {
             user_input_timeout_ms,
             agent_ask_timeout_ms,
             exec_command_yield_after_ms,
+            exec_command_reject_sleep,
+            exec_command_strip_leading_sleep,
             tool_output_spill_limit_bytes,
             process_output_spill_limit_bytes,
             request_limits,
@@ -445,6 +459,8 @@ impl RuntimeSettings {
             "agentLimits":{"disableRecursionLimit":self.agent_limits.disable_recursion_limit},
             "liveBufferRows":self.live_buffer_rows,"userInputTimeoutMs":self.user_input_timeout_ms,
             "execCommandYieldAfterMs":self.exec_command_yield_after_ms,
+            "execCommandRejectSleep":self.exec_command_reject_sleep,
+            "execCommandStripLeadingSleep":self.exec_command_strip_leading_sleep,
             "toolOutputSpillLimitBytes":self.tool_output_spill_limit_bytes,
             "processOutputSpillLimitBytes":self.process_output_spill_limit_bytes,
             "requestLimits":{"imageBytesPerToolCycle":self.request_limits.image_bytes_per_tool_cycle,"imageBytesPerRead":self.request_limits.image_bytes_per_read,"providerRequestBytes":self.request_limits.provider_request_bytes},

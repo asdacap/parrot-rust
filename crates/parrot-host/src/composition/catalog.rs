@@ -112,6 +112,7 @@ impl From<parrot_tools_process::process::tools::ProcessToolResult> for Output {
     fn from(result: parrot_tools_process::process::tools::ProcessToolResult) -> Self {
         Self {
             yielded_process: result.yielded_process,
+            steers: result.steers,
             ..result.text.into()
         }
     }

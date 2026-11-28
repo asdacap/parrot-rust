@@ -117,8 +117,8 @@ use parrot_tools_process::process::{
         protocol as process_protocol,
     },
     tools::{
-        CommandRequest, ProcessResolver, ProcessToolServices, ProcessWorkspace, ResolvedProcess,
-        SteerSignal,
+        CommandRequest, ExecCommandPolicy, ProcessResolver, ProcessToolServices, ProcessWorkspace,
+        ResolvedProcess, SteerSignal,
     },
 };
 use std::{
@@ -1674,6 +1674,13 @@ where
                             .runtime
                             .exec_command_yield_after_ms as u64,
                     ),
+                    exec_command_policy: Arc::new(ExecCommandPolicy::new(
+                        self.config.configuration.runtime.exec_command_reject_sleep,
+                        self.config
+                            .configuration
+                            .runtime
+                            .exec_command_strip_leading_sleep,
+                    )),
                     steer: Arc::new(ScopedSteer { link: link.clone() }),
                     monitor_sink: Arc::new(ScopedMonitor {
                         link: link.clone(),
