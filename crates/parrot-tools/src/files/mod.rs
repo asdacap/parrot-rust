@@ -215,10 +215,9 @@ impl PathTipLedger {
             return false;
         }
         let mut state = self.state.lock().expect("path tip ledger poisoned");
-        if state.paths.contains(path) {
+        let first_admission = state.paths.insert(path.to_owned());
+        if !first_admission {
             state.order.retain(|seen| seen != path);
-        } else {
-            state.paths.insert(path.to_owned());
         }
         state.order.push_back(path.to_owned());
         while state.paths.len() > PATH_TIP_CAPACITY {
@@ -227,7 +226,7 @@ impl PathTipLedger {
             };
             state.paths.remove(&evicted);
         }
-        true
+        first_admission
     }
 }
 
