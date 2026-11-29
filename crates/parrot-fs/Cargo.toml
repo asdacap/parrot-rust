@@ -3,6 +3,7 @@ name = "parrot-fs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 parrot-domain = { path = "../parrot-domain" }
