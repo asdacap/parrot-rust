@@ -22,9 +22,15 @@ fn process_result_preserves_steers_for_tool_settlement() {
         text: "command output".into(),
         steers: vec!["command advisory".into()],
         yielded_process: None,
+        presentation:
+            parrot_domain::contracts::tools::ToolOutputPresentation::AssessedProcessOutput,
     });
     assert_eq!(output.text, "command output");
     assert_eq!(output.steers, ["command advisory"]);
+    assert_eq!(
+        output.presentation,
+        parrot_domain::contracts::tools::ToolOutputPresentation::AssessedProcessOutput
+    );
 }
 
 #[tokio::test]

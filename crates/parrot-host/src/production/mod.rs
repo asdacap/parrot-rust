@@ -145,6 +145,8 @@ pub struct ProductionHostConfig {
     /// Resolves the configured command safety classifier on demand; absent
     /// leaves exec_command ungated.
     pub command_classifier: Option<Arc<dyn CommandClassifierResolver>>,
+    pub output_assessor:
+        Option<Arc<dyn parrot_domain::contracts::process_output::ProcessOutputAssessorResolver>>,
     pub diagnostics: Arc<FileDiagnosticLog>,
     /// Its actual Runtime is retained by the executable until close completes.
     pub owner_runtime: tokio::runtime::Handle,
@@ -294,6 +296,7 @@ impl ProductionHost {
             permissions: durable_permission_factory(timeout, diagnostics.clone()),
             command_permissions: durable_command_permission_factory(timeout, diagnostics),
             command_classifier: config.command_classifier,
+            output_assessor: config.output_assessor,
             safety_classifier_defaults: (
                 configuration.models.safety_classifier.enabled,
                 configuration.models.decision_model.clone(),

@@ -136,6 +136,8 @@ pub struct UserServices<S: RestrictableAccessSnapshot + 'static> {
     /// Resolves the classifier for the live decision model; absent leaves
     /// commands ungated.
     pub command_classifier: Option<Arc<dyn CommandClassifierResolver>>,
+    pub output_assessor:
+        Option<Arc<dyn parrot_domain::contracts::process_output::ProcessOutputAssessorResolver>>,
     pub skills: Arc<dyn UserSkills<S>>,
     pub lifetime: Arc<Signal>,
     pub activation: Arc<StartupActivation>,
@@ -387,6 +389,8 @@ pub struct UserSessionFactoryConfig<S: RestrictableAccessSnapshot + 'static> {
     /// Resolves the classifier for the live decision model; absent leaves
     /// commands ungated.
     pub command_classifier: Option<Arc<dyn CommandClassifierResolver>>,
+    pub output_assessor:
+        Option<Arc<dyn parrot_domain::contracts::process_output::ProcessOutputAssessorResolver>>,
     /// Enabled flag and model id applied when session state has no override.
     pub safety_classifier_defaults: (bool, String),
     pub user_input_timeout: Option<Duration>,
@@ -786,6 +790,7 @@ impl<S: RestrictableAccessSnapshot + 'static> UserSessionCore<S> {
             permissions,
             command_permissions,
             command_classifier: config.command_classifier.clone(),
+            output_assessor: config.output_assessor.clone(),
             skills: (config.skills)(resources.workspace())?,
             lifetime: lifetime.clone(),
             activation: Arc::new(StartupActivation::new()),

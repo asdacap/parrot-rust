@@ -1,6 +1,8 @@
 //! OpenRouter alpha.decisions client implementing the command safety contract.
 
+mod output;
 mod wire;
+pub use output::DecisionOutputAssessorSource;
 
 use crate::http_stream::{
     HttpRequest, HttpTransport, MAX_ERROR_BYTES, bearer_headers, endpoint_url,
@@ -487,5 +489,234 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, SafetyClassifierError::InvalidResponse(_)));
+    }
+    fn output_client(transport: Arc<dyn HttpTransport>) -> output::OutputAssessor {
+        output::OutputAssessor {
+            endpoint: DecisionsEndpoint {
+                id: "decisions".into(),
+                base_url: "https://openrouter.ai/api/v1".into(),
+                allow_insecure_localhost: false,
+                allow_insecure_remote: false,
+            },
+            model: "model-1".into(),
+            question: parrot_foundation::config::models::ProcessOutputUsefulnessConfig {
+                head_instructions: "first head".into(),
+                tail_instructions: "second tail".into(),
+                middle_instructions: "third middle".into(),
+                useful_criteria: "useful".into(),
+                not_useful_criteria: "not useful".into(),
+            },
+            api_key: Arc::new(StaticKey),
+            transport,
+        }
+    }
+
+    fn output_answer(head: &str, tail: &str, middle: &str) -> String {
+        format!(
+            r#"{{"id":"req","model":"model-1","answers":{{"is_head_useful":{head},"is_tail_useful":{tail},"is_middle_useful":{middle}}}}}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn output_assessment_sends_complete_regions_and_three_questions_once() {
+        use parrot_domain::contracts::process_output::{
+            ProcessOutputAssessor, ProcessOutputRegions, ProcessOutputSelection,
+        };
+        let transport = ScriptedTransport::ok(&output_answer(
+            r#"{"type":"noul","noul":0.5}"#,
+            r#"{"type":"noul","noul":0.1}"#,
+            r#"{"type":"noul","noul":1}"#,
+        ));
+        let regions = ProcessOutputRegions {
+            head: "head\n".into(),
+            tail: "tail".into(),
+            middle: "中".repeat(30000),
+        };
+        let result = output_client(transport.clone())
+            .assess("build", &regions, &parrot_core::NeverCancelled)
+            .await
+            .unwrap();
+        assert_eq!(
+            result,
+            ProcessOutputSelection {
+                head: true,
+                tail: false,
+                middle: true
+            }
+        );
+        let requests = transport.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let sent: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(sent["state"]["command"], "build");
+        assert_eq!(sent["state"]["regions"]["head"], regions.head);
+        assert_eq!(sent["state"]["regions"]["tail"], regions.tail);
+        assert_eq!(sent["state"]["regions"]["middle"], regions.middle);
+        assert_eq!(
+            sent["state"]["question_order"],
+            serde_json::json!(["is_head_useful", "is_tail_useful", "is_middle_useful"])
+        );
+        assert_eq!(sent["questions"].as_object().unwrap().len(), 3);
+        assert_eq!(
+            sent["questions"]["is_head_useful"]["instructions"],
+            "first head"
+        );
+        assert_eq!(
+            sent["questions"]["is_tail_useful"]["instructions"],
+            "second tail"
+        );
+        assert_eq!(
+            sent["questions"]["is_middle_useful"]["instructions"],
+            "third middle"
+        );
+        assert_eq!(
+            sent["questions"]["is_middle_useful"]["criteria"]["true"],
+            "useful"
+        );
+    }
+
+    #[tokio::test]
+    async fn output_assessment_rejects_missing_refused_and_invalid_answers() {
+        use parrot_domain::contracts::process_output::{
+            ProcessOutputAssessor, ProcessOutputRegions,
+        };
+        let regions = ProcessOutputRegions::partition("output");
+        for invalid in [
+            r#"{"type":"refusal"}"#,
+            r#"{"type":"noul"}"#,
+            r#"{"type":"noul","noul":-0.1}"#,
+            r#"{"type":"noul","noul":1.1}"#,
+            r#"{"type":"other","noul":1}"#,
+        ] {
+            let transport = ScriptedTransport::ok(&output_answer(
+                r#"{"type":"noul","noul":1}"#,
+                r#"{"type":"noul","noul":1}"#,
+                invalid,
+            ));
+            assert!(
+                output_client(transport)
+                    .assess("build", &regions, &parrot_core::NeverCancelled)
+                    .await
+                    .is_err()
+            );
+        }
+        let transport = ScriptedTransport::ok(r#"{"id":"req","model":"m","answers":{}}"#);
+        assert!(
+            output_client(transport)
+                .assess("build", &regions, &parrot_core::NeverCancelled)
+                .await
+                .is_err()
+        );
+    }
+
+    struct MissingKey;
+    impl ApiKeySource for MissingKey {
+        fn api_key<'a>(&'a self, _: &'a dyn Cancellation) -> BoxFuture<'a, Result<String, Error>> {
+            Box::pin(async { Err(Error::Provider("no credential".into())) })
+        }
+        fn has_credential<'a>(
+            &'a self,
+            _: &'a dyn Cancellation,
+        ) -> BoxFuture<'a, Result<bool, Error>> {
+            Box::pin(async { Ok(false) })
+        }
+    }
+
+    struct Cancelled;
+    impl Cancellation for Cancelled {
+        fn is_cancelled(&self) -> bool {
+            true
+        }
+        fn cancelled(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test]
+    async fn output_assessment_preserves_failure_and_cancellation() {
+        use parrot_domain::contracts::async_ops::OperationError;
+        use parrot_domain::contracts::process_output::{
+            ProcessOutputAssessor, ProcessOutputRegions,
+        };
+        let regions = ProcessOutputRegions::partition("output");
+        for transport in [
+            ScriptedTransport::failing(),
+            ScriptedTransport::status(413, "too large"),
+        ] {
+            assert!(matches!(
+                output_client(transport)
+                    .assess("build", &regions, &parrot_core::NeverCancelled)
+                    .await,
+                Err(OperationError::Failed(_))
+            ));
+        }
+        let transport = ScriptedTransport::ok("");
+        let mut assessor = output_client(transport.clone());
+        assessor.api_key = Arc::new(MissingKey);
+        assert!(matches!(
+            assessor
+                .assess("build", &regions, &parrot_core::NeverCancelled)
+                .await,
+            Err(OperationError::Failed(_))
+        ));
+        assert!(transport.requests.lock().unwrap().is_empty());
+        assert_eq!(
+            output_client(transport.clone())
+                .assess("build", &regions, &Cancelled)
+                .await,
+            Err(OperationError::Cancelled)
+        );
+        assert!(transport.requests.lock().unwrap().is_empty());
+    }
+    #[tokio::test]
+    async fn output_assessment_all_false_is_a_valid_selection() {
+        use parrot_domain::contracts::process_output::{
+            ProcessOutputAssessor, ProcessOutputRegions, ProcessOutputSelection,
+        };
+        let no = r#"{"type":"noul","noul":0}"#;
+        let transport = ScriptedTransport::ok(&output_answer(no, no, no));
+        assert_eq!(
+            output_client(transport)
+                .assess(
+                    "build",
+                    &ProcessOutputRegions::partition("output"),
+                    &parrot_core::NeverCancelled
+                )
+                .await
+                .unwrap(),
+            ProcessOutputSelection {
+                head: false,
+                middle: false,
+                tail: false
+            }
+        );
+    }
+
+    struct CancelledTransport;
+    impl HttpTransport for CancelledTransport {
+        fn send<'a>(
+            &'a self,
+            _: HttpRequest,
+            _: &'a dyn Cancellation,
+        ) -> BoxFuture<'a, Result<HttpResponse, HttpError>> {
+            Box::pin(async { Err(HttpError::Cancelled) })
+        }
+    }
+
+    #[tokio::test]
+    async fn output_assessment_transport_cancellation_is_not_fallback_failure() {
+        use parrot_domain::contracts::async_ops::OperationError;
+        use parrot_domain::contracts::process_output::{
+            ProcessOutputAssessor, ProcessOutputRegions,
+        };
+        assert_eq!(
+            output_client(Arc::new(CancelledTransport))
+                .assess(
+                    "build",
+                    &ProcessOutputRegions::partition("output"),
+                    &parrot_core::NeverCancelled
+                )
+                .await,
+            Err(OperationError::Cancelled)
+        );
     }
 }

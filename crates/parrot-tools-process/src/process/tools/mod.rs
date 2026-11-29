@@ -13,9 +13,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use parrot_domain::contracts::async_ops::{BoxFuture, Cancellation, OperationError};
+use parrot_domain::contracts::process_output::{ProcessOutputAssessorSource, ProcessOutputRegions};
 use parrot_domain::contracts::safety::CommandSafetyGate;
 use parrot_domain::contracts::security::InvocationScope;
-use parrot_domain::contracts::tools::{ParallelSafety, Tool};
+use parrot_domain::contracts::tools::{ParallelSafety, Tool, ToolOutputPresentation};
 use parrot_domain::values::tools::{ConfiguredToolDefinition, ToolDefinitionCatalog};
 use parrot_foundation::template_catalog::PromptTemplateCatalog;
 use serde_json::Value;
@@ -114,6 +115,7 @@ pub struct ProcessToolServices<L: CapturedProcessLauncher<Request = CommandReque
     /// Present only when the command safety classifier is enabled and
     /// available; absent means commands start exactly as before.
     pub safety_gate: Option<Arc<dyn CommandSafetyGate>>,
+    pub output_assessor: Option<Arc<dyn ProcessOutputAssessorSource>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -167,6 +169,7 @@ pub struct ProcessToolResult {
     pub text: String,
     pub steers: Vec<String>,
     pub yielded_process: Option<YieldedShellProcess>,
+    pub presentation: ToolOutputPresentation,
 }
 
 impl ProcessToolResult {
@@ -175,6 +178,7 @@ impl ProcessToolResult {
             text,
             steers: Vec::new(),
             yielded_process: None,
+            presentation: ToolOutputPresentation::Bounded,
         }
     }
 }
@@ -317,6 +321,7 @@ where
                 }
                 let report: Arc<dyn ProcessReport> = Arc::new(ExecCommandReport {
                     templates: Arc::clone(&invocation.prompt_templates),
+                    output_assessor: self.services.output_assessor.clone(),
                 });
                 let process = self
                     .start(
@@ -371,6 +376,15 @@ where
                 }
                 Ok(ProcessToolResult {
                     text,
+                    presentation: if outcome
+                        .result
+                        .as_ref()
+                        .is_some_and(|result| result.assessed_output.is_some())
+                    {
+                        ToolOutputPresentation::AssessedProcessOutput
+                    } else {
+                        ToolOutputPresentation::Bounded
+                    },
                     steers,
                     yielded_process: outcome.yielded_process,
                 })
@@ -396,9 +410,20 @@ where
                     )
                     .await?;
                 // The source wrapper returns formatted text, not a yielded-process envelope.
-                Ok(ProcessToolResult::text(
-                    outcome.format(&invocation.prompt_templates)?,
-                ))
+                Ok(ProcessToolResult {
+                    text: outcome.format(&invocation.prompt_templates)?,
+                    steers: Vec::new(),
+                    yielded_process: None,
+                    presentation: if outcome
+                        .result
+                        .as_ref()
+                        .is_some_and(|result| result.assessed_output.is_some())
+                    {
+                        ToolOutputPresentation::AssessedProcessOutput
+                    } else {
+                        ToolOutputPresentation::Bounded
+                    },
+                })
             }
             ProcessToolKind::InterruptProcess => {
                 let input = match InterruptInput::parse(&invocation.arguments_json) {
@@ -478,6 +503,7 @@ where
                     text,
                     steers: Vec::new(),
                     yielded_process: Some(yielded),
+                    presentation: ToolOutputPresentation::Bounded,
                 })
             }
         }
@@ -548,6 +574,7 @@ where
 
 struct ExecCommandReport {
     templates: Arc<PromptTemplateCatalog>,
+    output_assessor: Option<Arc<dyn ProcessOutputAssessorSource>>,
 }
 
 impl ProcessReport for ExecCommandReport {
@@ -566,6 +593,48 @@ impl ProcessReport for ExecCommandReport {
         lifetime: &'a dyn Cancellation,
     ) -> BoxFuture<'a, io::Result<()>> {
         CompletionReport.observe(state, execution, lifetime)
+    }
+
+    fn prepare_result<'a>(
+        &'a self,
+        command: &'a str,
+        mut result: ProcessResult,
+        cancellation: &'a dyn Cancellation,
+    ) -> BoxFuture<'a, io::Result<ProcessResult>> {
+        Box::pin(async move {
+            let (Some(path), Some(source)) = (&result.blob_path, &self.output_assessor) else {
+                return Ok(result);
+            };
+            let Ok(Some(assessor)) = source.resolve() else {
+                return Ok(result);
+            };
+            cancellation.check().map_err(|_| {
+                io::Error::new(io::ErrorKind::Interrupted, "Output assessment cancelled")
+            })?;
+            let path = path.clone();
+            let text = tokio::task::spawn_blocking(move || std::fs::read_to_string(path))
+                .await
+                .map_err(io::Error::other)??;
+            let payload = text.split_once('\n').map_or("", |(_, payload)| payload);
+            let regions = ProcessOutputRegions::partition(payload);
+            match assessor.assess(command, &regions, cancellation).await {
+                Ok(selection) => {
+                    result.assessed_output = Some(output::format_selected_regions(
+                        &self.templates,
+                        &regions,
+                        selection,
+                    )?)
+                }
+                Err(OperationError::Failed(_)) => {}
+                Err(OperationError::Cancelled) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "Output assessment cancelled",
+                    ));
+                }
+            }
+            Ok(result)
+        })
     }
 
     fn format_result(&self, result: &ProcessResult) -> io::Result<String> {

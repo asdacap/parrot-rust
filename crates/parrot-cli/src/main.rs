@@ -948,6 +948,11 @@ impl LocalHost {
                         return combine(Err(failure), providers.close().await);
                     }
                 };
+            let output_assessor =
+                match providers.output_assessor_resolver(configuration.models.clone()) {
+                    Ok(resolver) => Some(resolver),
+                    Err(failure) => return combine(Err(failure), providers.close().await),
+                };
             let host = ProductionHost::with_event_load_progress(
                 ProductionHostConfig {
                     configuration,
@@ -956,6 +961,7 @@ impl LocalHost {
                     launch_directory: self.directory.clone(),
                     providers: providers.shared_registry(),
                     command_classifier,
+                    output_assessor,
                     diagnostics: self.diagnostics.clone(),
                     owner_runtime: tokio::runtime::Handle::current(),
                 },

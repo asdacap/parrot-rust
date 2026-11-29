@@ -143,6 +143,16 @@ impl Default for SafetyClassifierConfig {
     }
 }
 
+/// Configurable usefulness questions for complete captured process output.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProcessOutputUsefulnessConfig {
+    pub head_instructions: String,
+    pub tail_instructions: String,
+    pub middle_instructions: String,
+    pub useful_criteria: String,
+    pub not_useful_criteria: String,
+}
+
 /// The globally selected decision model. The id is provider-qualified; its
 /// prefix selects the serving decisions provider, matching canonical model
 /// selectors.
@@ -167,6 +177,7 @@ pub struct ModelSettings {
     pub context_limit: Option<ContextSize>,
     pub decision_model: String,
     pub safety_classifier: SafetyClassifierConfig,
+    pub process_output_usefulness: ProcessOutputUsefulnessConfig,
 }
 
 impl ModelSettings {
@@ -186,6 +197,7 @@ impl ModelSettings {
             providers: read_providers(root)?,
             decision_model: read_decision_model(root),
             safety_classifier: read_safety_classifier(root)?,
+            process_output_usefulness: read_process_output_usefulness(root)?,
         })
     }
 
@@ -221,7 +233,13 @@ impl ModelSettings {
             "providerPreferences":value.provider_preferences,"sessionHeader":value.session_header,"modelsDevId":value.models_dev_id,
             "modelDefaults":models_snapshot(&value.model_defaults),"models":models_snapshot(&value.models),
         }))).collect();
-        json!({"modelAliases":aliases,"modelPresets":presets,"providerModelAliasDefaults":defaults,"modelProfiles":profiles,"providers":providers,"contextLimit":self.context_limit.as_ref().map(ToString::to_string),"decisionModel":self.decision_model,"safetyClassifier":json!({
+        json!({"modelAliases":aliases,"modelPresets":presets,"providerModelAliasDefaults":defaults,"modelProfiles":profiles,"providers":providers,"contextLimit":self.context_limit.as_ref().map(ToString::to_string),"decisionModel":self.decision_model,"processOutputUsefulness":json!({
+            "headInstructions":self.process_output_usefulness.head_instructions,
+            "tailInstructions":self.process_output_usefulness.tail_instructions,
+            "middleInstructions":self.process_output_usefulness.middle_instructions,
+            "usefulCriteria":self.process_output_usefulness.useful_criteria,
+            "notUsefulCriteria":self.process_output_usefulness.not_useful_criteria,
+        }),"safetyClassifier":json!({
             "enabled":self.safety_classifier.enabled,
             "questionInstructions":self.safety_classifier.question_instructions,
             "safeCriteria":self.safety_classifier.safe_criteria,"unsafeCriteria":self.safety_classifier.unsafe_criteria,
@@ -782,6 +800,24 @@ fn read_decision_model(root: &Node) -> String {
     } else {
         model
     }
+}
+
+fn read_process_output_usefulness(root: &Node) -> Result<ProcessOutputUsefulnessConfig> {
+    let Some(item) = root.get("process_output_usefulness") else {
+        return Ok(ProcessOutputUsefulnessConfig::default());
+    };
+    if item.as_mapping().is_none() {
+        return Err(ConfigError::invalid_data(
+            "process_output_usefulness must be a mapping".into(),
+        ));
+    }
+    Ok(ProcessOutputUsefulnessConfig {
+        head_instructions: scalar_or_empty(item, "head_instructions"),
+        tail_instructions: scalar_or_empty(item, "tail_instructions"),
+        middle_instructions: scalar_or_empty(item, "middle_instructions"),
+        useful_criteria: scalar_or_empty(item, "useful_criteria"),
+        not_useful_criteria: scalar_or_empty(item, "not_useful_criteria"),
+    })
 }
 
 fn read_safety_classifier(root: &Node) -> Result<SafetyClassifierConfig> {

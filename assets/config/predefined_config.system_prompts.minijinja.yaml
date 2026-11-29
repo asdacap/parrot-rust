@@ -313,6 +313,18 @@ prompt_templates:
     template: "Preview of saved output:\n{{ head }}{% if omitted > 0 %}\n<{{ omitted }} lines omitted to save context>\n{{ tail }}{% endif %}"
     allowed_arguments: [head, tail, omitted]
     required_arguments: [head, tail, omitted]
+  process-result.omitted-region:
+    engine: minijinja
+    template: '<{{ lines }} lines omitted as not useful>'
+    allowed_arguments: [lines]
+    required_arguments: [lines]
+  process-result.selected-output:
+    engine: minijinja
+    template: |-
+      Selected saved output:
+      {{ output }}
+    allowed_arguments: [output]
+    required_arguments: [output]
   process-result.spill-notice:
     engine: minijinja
     template: "Tool output exceeded {{limit}} and was saved to {{path}}.\nThe blob is {{size}} with {{lines}} lines; use the read tool to read it back."

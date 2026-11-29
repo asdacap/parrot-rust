@@ -1687,6 +1687,9 @@ where
                         templates: self.user.templates.clone(),
                         log: log.clone(),
                     }),
+                    output_assessor: if self.config.configuration.runtime.process_output_usefulness_enabled {
+                        self.user.output_assessor.as_ref().map(|resolver| Arc::new(crate::composition::classifier::DynamicProcessOutputAssessorSource::new(self.user.safety.clone(), resolver.clone())) as Arc<dyn parrot_domain::contracts::process_output::ProcessOutputAssessorSource>)
+                    } else { None },
                     safety_gate: self.user.command_classifier.as_ref().map(|resolver| {
                         Arc::new(CommandSafetyBroker::new(
                             Arc::new(DynamicCommandSafetyClassifier::new(

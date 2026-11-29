@@ -482,6 +482,7 @@ impl Fixture {
             steer: Arc::clone(&steer),
             monitor_sink: sink.clone(),
             safety_gate: None,
+            output_assessor: None,
         });
         Self {
             directory,
@@ -2458,6 +2459,7 @@ fn services_with_gate(
         steer: Arc::clone(&services.steer),
         monitor_sink: Arc::clone(&services.monitor_sink),
         safety_gate: gate,
+        output_assessor: None,
     })
 }
 
@@ -2521,6 +2523,386 @@ async fn exec_command_runs_when_the_safety_gate_allows() {
         result.text.contains("allowed"),
         "an approving gate lets the command run: {}",
         result.text
+    );
+    fixture.finish().await;
+}
+
+struct OutputAssessment {
+    selection: Result<parrot_domain::contracts::process_output::ProcessOutputSelection, String>,
+    inputs: Mutex<
+        Vec<(
+            String,
+            parrot_domain::contracts::process_output::ProcessOutputRegions,
+        )>,
+    >,
+    started: Notify,
+    gate: Option<Arc<ProcessLifetime>>,
+}
+impl parrot_domain::contracts::process_output::ProcessOutputAssessor for OutputAssessment {
+    fn assess<'a>(
+        &'a self,
+        command: &'a str,
+        regions: &'a parrot_domain::contracts::process_output::ProcessOutputRegions,
+        cancellation: &'a dyn Cancellation,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            parrot_domain::contracts::process_output::ProcessOutputSelection,
+            OperationError<String>,
+        >,
+    > {
+        Box::pin(async move {
+            self.inputs
+                .lock()
+                .unwrap()
+                .push((command.to_owned(), regions.clone()));
+            self.started.notify_one();
+            if let Some(gate) = &self.gate {
+                tokio::select! {
+                    () = gate.cancelled() => {},
+                    () = cancellation.cancelled() => return Err(OperationError::Cancelled),
+                }
+            }
+            self.selection.clone().map_err(OperationError::Failed)
+        })
+    }
+}
+struct OutputSource {
+    assessor: Option<Arc<OutputAssessment>>,
+}
+impl parrot_domain::contracts::process_output::ProcessOutputAssessorSource for OutputSource {
+    fn resolve(
+        &self,
+    ) -> Result<
+        Option<Arc<dyn parrot_domain::contracts::process_output::ProcessOutputAssessor>>,
+        String,
+    > {
+        Ok(self.assessor.clone().map(|value| {
+            value as Arc<dyn parrot_domain::contracts::process_output::ProcessOutputAssessor>
+        }))
+    }
+}
+fn assess_output(
+    fixture: &mut Fixture,
+    selection: Result<parrot_domain::contracts::process_output::ProcessOutputSelection, String>,
+    gate: Option<Arc<ProcessLifetime>>,
+) -> Arc<OutputAssessment> {
+    let assessor = Arc::new(OutputAssessment {
+        selection,
+        inputs: Mutex::new(Vec::new()),
+        started: Notify::new(),
+        gate,
+    });
+    Arc::get_mut(&mut fixture.services).unwrap().output_assessor = Some(Arc::new(OutputSource {
+        assessor: Some(assessor.clone()),
+    }));
+    assessor
+}
+const ASSESSED_COMMAND: &str = "printf 'head-1\nhead-2\nhead-3\nhead-4\nhead-5\n'; printf 'middle-%020000d\n' 0; printf 'tail-1\ntail-2\ntail-3\ntail-4\ntail-5\n'; printf 'warning\n' >&2";
+
+#[tokio::test]
+async fn usefulness_selection_keeps_full_middle_and_blob_without_exec_cap() {
+    use parrot_domain::contracts::process_output::ProcessOutputSelection;
+    let mut fixture = Fixture::new();
+    let assessor = assess_output(
+        &mut fixture,
+        Ok(ProcessOutputSelection {
+            head: false,
+            middle: true,
+            tail: true,
+        }),
+        None,
+    );
+    let result = fixture.exec(json!({"command": ASSESSED_COMMAND})).await;
+    assert!(
+        result.presentation
+            == parrot_domain::contracts::tools::ToolOutputPresentation::AssessedProcessOutput
+    );
+    assert!(!result.text.contains("head-1"));
+    assert!(result.text.contains("middle-"));
+    assert!(result.text.contains("warning"));
+    assert!(result.text.len() > MAX_OUTPUT_CHARACTERS);
+    let inputs = assessor.inputs.lock().unwrap().clone();
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs[0].0, ASSESSED_COMMAND);
+    let regions = &inputs[0].1;
+    let payload = format!("{}{}{}", regions.head, regions.middle, regions.tail);
+    assert!(payload.starts_with("[stdout]\nhead-1"));
+    assert!(payload.ends_with("[stderr]\nwarning\n"));
+    assert!(!payload.contains("Process exited"));
+    let path = result
+        .text
+        .lines()
+        .find_map(|line| {
+            line.split_once(" and was saved to ")
+                .map(|(_, path)| PathBuf::from(path.strip_suffix('.').unwrap()))
+        })
+        .unwrap();
+    let blob = fs::read_to_string(path).unwrap();
+    assert!(blob.contains("head-1"));
+    assert!(blob.ends_with(&payload));
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn usefulness_below_threshold_failure_unavailable_and_all_false() {
+    use parrot_domain::contracts::process_output::ProcessOutputSelection;
+    let mut fixture = Fixture::new();
+    let assessor = assess_output(&mut fixture, Err("offline".into()), None);
+    let small = fixture.exec(json!({"command":"printf tiny"})).await;
+    assert!(small.presentation == parrot_domain::contracts::tools::ToolOutputPresentation::Bounded);
+    assert!(assessor.inputs.lock().unwrap().is_empty());
+    let failed = fixture.exec(json!({"command":ASSESSED_COMMAND})).await;
+    assert!(
+        failed.presentation == parrot_domain::contracts::tools::ToolOutputPresentation::Bounded
+    );
+    assert!(failed.text.contains("Preview of saved output:"));
+    assert_eq!(assessor.inputs.lock().unwrap().len(), 1);
+    Arc::get_mut(&mut fixture.services).unwrap().output_assessor =
+        Some(Arc::new(OutputSource { assessor: None }));
+    let unavailable = fixture.exec(json!({"command":ASSESSED_COMMAND})).await;
+    assert!(
+        unavailable.presentation
+            == parrot_domain::contracts::tools::ToolOutputPresentation::Bounded
+    );
+    assert!(unavailable.text.contains("Preview of saved output:"));
+    Arc::get_mut(&mut fixture.services).unwrap().output_assessor = None;
+    let disabled = fixture.exec(json!({"command":ASSESSED_COMMAND})).await;
+    assert!(
+        disabled.presentation == parrot_domain::contracts::tools::ToolOutputPresentation::Bounded
+    );
+    assert!(disabled.text.contains("Preview of saved output:"));
+    assess_output(
+        &mut fixture,
+        Ok(ProcessOutputSelection {
+            head: false,
+            middle: false,
+            tail: false,
+        }),
+        None,
+    );
+    let omitted = fixture.exec(json!({"command":ASSESSED_COMMAND})).await;
+    assert!(
+        omitted.presentation
+            == parrot_domain::contracts::tools::ToolOutputPresentation::AssessedProcessOutput
+    );
+    assert!(!omitted.text.contains("middle-"));
+    assert!(omitted.text.contains("omitted as not useful"));
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn usefulness_dropped_waiter_delivers_once_using_owned_preparation() {
+    use parrot_domain::contracts::process_output::ProcessOutputSelection;
+    let mut fixture = Fixture::new();
+    let gate = Arc::new(ProcessLifetime::default());
+    let assessor = assess_output(
+        &mut fixture,
+        Ok(ProcessOutputSelection {
+            head: false,
+            middle: true,
+            tail: false,
+        }),
+        Some(gate.clone()),
+    );
+    let tool = fixture.tool(ProcessToolKind::ExecCommand);
+    let invocation = ProcessInvocation::new(
+        "drop-waiter",
+        json!({"command":ASSESSED_COMMAND}).to_string(),
+        fixture.templates.clone(),
+    );
+    let mut operation = Box::pin(tool.invoke(
+        invocation,
+        InvocationScope::new(fixture.security.clone(), (), &NeverCancelled),
+    ));
+    tokio::select! {
+        _ = assessor.started.notified() => {},
+        result = &mut operation => panic!("completed before assessment released: {}", result.unwrap().text),
+    }
+    drop(operation);
+    gate.cancel();
+    tokio::time::timeout(LIMIT, async {
+        loop {
+            if !fixture.sink.rows.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(assessor.inputs.lock().unwrap().len(), 1);
+    let rows = fixture.sink.rows.lock().unwrap().clone();
+    let Row::Completion(message) = &rows[0] else {
+        panic!("expected completion");
+    };
+    assert!(message.text.contains("middle-"));
+    assert!(!message.text.contains("head-1"));
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn usefulness_exact_threshold_does_not_assess() {
+    use parrot_domain::contracts::process_output::ProcessOutputSelection;
+    let mut fixture = Fixture::with_configuration_and_spill_limit("", 100);
+    let assessor = assess_output(
+        &mut fixture,
+        Ok(ProcessOutputSelection {
+            head: true,
+            middle: true,
+            tail: true,
+        }),
+        None,
+    );
+    let exact = fixture.exec(json!({"command":"printf '%052d' 0"})).await;
+    assert_eq!(exact.text.len(), 100);
+    assert!(assessor.inputs.lock().unwrap().is_empty());
+    let above = fixture.exec(json!({"command":"printf '%053d' 0"})).await;
+    assert!(
+        above.presentation
+            == parrot_domain::contracts::tools::ToolOutputPresentation::AssessedProcessOutput
+    );
+    assert_eq!(assessor.inputs.lock().unwrap().len(), 1);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn usefulness_yielded_completion_matches_immediate_selection() {
+    use parrot_domain::contracts::process_output::ProcessOutputSelection;
+    let mut fixture = Fixture::new();
+    let selection = ProcessOutputSelection {
+        head: false,
+        middle: true,
+        tail: true,
+    };
+    let assessor = assess_output(&mut fixture, Ok(selection), None);
+    let immediate = fixture.exec(json!({"command":ASSESSED_COMMAND})).await;
+    let command = format!("while [[ ! -f ready ]]; do :; done; {ASSESSED_COMMAND}");
+    let yielded = fixture
+        .exec(json!({"command":command,"name":"assessed-background","run_async":true}))
+        .await;
+    assert!(yielded.yielded_process.is_some());
+    fs::write(fixture.directory.0.join("ready"), "").unwrap();
+    let rows = fixture.sink.rows(1).await;
+    let Row::Completion(message) = &rows[0] else {
+        panic!("expected completion");
+    };
+    assert_eq!(
+        message
+            .text
+            .split_once("Selected saved output:\n")
+            .unwrap()
+            .1,
+        immediate
+            .text
+            .split_once("Selected saved output:\n")
+            .unwrap()
+            .1
+    );
+    let inputs = assessor.inputs.lock().unwrap().clone();
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[0].1, inputs[1].1);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn usefulness_cancelled_observation_does_not_repeat_assessment() {
+    use parrot_domain::contracts::process_output::ProcessOutputSelection;
+    let mut fixture = Fixture::new();
+    let gate = Arc::new(ProcessLifetime::default());
+    let cancelled = ProcessLifetime::default();
+    let assessor = assess_output(
+        &mut fixture,
+        Ok(ProcessOutputSelection {
+            head: true,
+            middle: true,
+            tail: true,
+        }),
+        Some(gate.clone()),
+    );
+    let tool = fixture.tool(ProcessToolKind::ExecCommand);
+    let invocation = ProcessInvocation::new(
+        "cancel-waiter",
+        json!({"command":ASSESSED_COMMAND}).to_string(),
+        fixture.templates.clone(),
+    );
+    let mut operation = Box::pin(tool.invoke(
+        invocation,
+        InvocationScope::new(fixture.security.clone(), (), &cancelled),
+    ));
+    tokio::select! {
+        _ = assessor.started.notified() => {},
+        _ = &mut operation => panic!("completed before assessment released"),
+    }
+    cancelled.cancel();
+    assert!(matches!(operation.await, Err(OperationError::Cancelled)));
+    gate.cancel();
+    let rows = fixture.sink.rows(1).await;
+    assert!(matches!(&rows[0], Row::Completion(message) if message.text.contains("middle-")));
+    assert_eq!(assessor.inputs.lock().unwrap().len(), 1);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn usefulness_pty_completion_assesses_only_unread_suffix() {
+    use parrot_domain::contracts::process_output::ProcessOutputSelection;
+    let mut fixture = Fixture::new();
+    let assessor = assess_output(
+        &mut fixture,
+        Ok(ProcessOutputSelection {
+            head: true,
+            middle: true,
+            tail: true,
+        }),
+        None,
+    );
+    let command = format!(
+        "printf 'consumed-prefix\n'; touch prefix-ready; read -r ready; {ASSESSED_COMMAND}"
+    );
+    let initial = fixture
+        .exec(json!({"command":command,"name":"assessed-pty","tty":true,"run_async":true}))
+        .await;
+    tokio::time::timeout(LIMIT, async {
+        while !fixture.directory.0.join("prefix-ready").exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut consumed = initial.text;
+    tokio::time::timeout(LIMIT, async {
+        while !consumed.contains("consumed-prefix") {
+            let prefix = fixture
+                .invoke(
+                    ProcessToolKind::WriteStdin,
+                    json!({"name":"assessed-pty","input":"","yield_after_ms":0}),
+                )
+                .await;
+            consumed.push_str(&prefix.text);
+        }
+    })
+    .await
+    .unwrap();
+    let result = fixture
+        .invoke(
+            ProcessToolKind::WriteStdin,
+            json!({"name":"assessed-pty","input":"go\n","yield_after_ms":10000}),
+        )
+        .await;
+    assert!(
+        result.presentation
+            == parrot_domain::contracts::tools::ToolOutputPresentation::AssessedProcessOutput
+    );
+    assert!(result.text.contains("middle-"));
+    assert!(!result.text.contains("consumed-prefix"));
+    let inputs = assessor.inputs.lock().unwrap().clone();
+    assert_eq!(inputs.len(), 1);
+    assert!(
+        !format!(
+            "{}{}{}",
+            inputs[0].1.head, inputs[0].1.middle, inputs[0].1.tail
+        )
+        .contains("consumed-prefix")
     );
     fixture.finish().await;
 }

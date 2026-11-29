@@ -455,6 +455,41 @@ fn check_cancelled(cancelled: &impl Fn() -> bool) -> io::Result<()> {
     }
 }
 
+pub fn format_selected_regions(
+    templates: &PromptTemplateCatalog,
+    regions: &parrot_domain::contracts::process_output::ProcessOutputRegions,
+    selection: parrot_domain::contracts::process_output::ProcessOutputSelection,
+) -> io::Result<String> {
+    let mut output = String::new();
+    for (text, useful) in [
+        (&regions.head, selection.head),
+        (&regions.middle, selection.middle),
+        (&regions.tail, selection.tail),
+    ] {
+        if text.is_empty() {
+            continue;
+        }
+        if useful {
+            output.push_str(text);
+        } else {
+            if !output.is_empty() && !output.ends_with('\n') {
+                output.push('\n');
+            }
+            output.push_str(&render(
+                templates,
+                "process-result.omitted-region",
+                &[("lines", TemplateValue::from(text.lines().count()))],
+            )?);
+            output.push('\n');
+        }
+    }
+    render(
+        templates,
+        "process-result.selected-output",
+        &[("output", TemplateValue::from(output))],
+    )
+}
+
 pub fn format_completion(exit_code: i32, elapsed_milliseconds: i64) -> String {
     format!(
         "Process exited with code {exit_code} after {:.2}s",
@@ -522,7 +557,10 @@ pub fn format_result_with_templates(
                 ("lines", TemplateValue::from(metadata.lines)),
             ],
         )?);
-        if let Some(preview) = &result.spill_preview {
+        if let Some(selected) = &result.assessed_output {
+            text.push('\n');
+            text.push_str(selected);
+        } else if let Some(preview) = &result.spill_preview {
             text.push('\n');
             text.push_str(&render(
                 templates,
@@ -1004,6 +1042,114 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn useful_middle_survives_large_output_selection() {
+        use parrot_domain::contracts::process_output::{
+            ProcessOutputRegions, ProcessOutputSelection,
+        };
+        let templates = selection_templates();
+        let text = (0..20)
+            .map(|line| format!("line-{line}\n"))
+            .collect::<String>();
+        let regions = ProcessOutputRegions::partition(&text);
+        for mask in 0..8 {
+            let selection = ProcessOutputSelection {
+                head: mask & 1 != 0,
+                middle: mask & 2 != 0,
+                tail: mask & 4 != 0,
+            };
+            let output = format_selected_regions(&templates, &regions, selection).unwrap();
+            for line in 0..20 {
+                let useful = if line < 5 {
+                    selection.head
+                } else if line >= 15 {
+                    selection.tail
+                } else {
+                    selection.middle
+                };
+                assert_eq!(
+                    output.contains(&format!("line-{line}\n")),
+                    useful,
+                    "mask {mask}, line {line}"
+                );
+            }
+            assert_eq!(
+                output.matches("<5 lines omitted as not useful>").count(),
+                usize::from(!selection.head) + usize::from(!selection.tail)
+            );
+            assert_eq!(
+                output.contains("<10 lines omitted as not useful>"),
+                !selection.middle
+            );
+        }
+    }
+
+    #[test]
+    fn short_regions_preserve_every_line_once() {
+        use parrot_domain::contracts::process_output::{
+            ProcessOutputRegions, ProcessOutputSelection,
+        };
+        let templates = selection_templates();
+        for count in 0..=11 {
+            let text = (0..count)
+                .map(|line| format!("😀-{line}\r\n"))
+                .collect::<String>();
+            let regions = ProcessOutputRegions::partition(&text);
+            assert_eq!(
+                format!("{}{}{}", regions.head, regions.middle, regions.tail),
+                text
+            );
+            assert_eq!(regions.head.lines().count(), count.min(5));
+            assert_eq!(regions.tail.lines().count(), count.saturating_sub(5).min(5));
+            let output = format_selected_regions(
+                &templates,
+                &regions,
+                ProcessOutputSelection {
+                    head: true,
+                    middle: true,
+                    tail: true,
+                },
+            )
+            .unwrap();
+            assert_eq!(output, format!("Selected saved output:\n{text}"));
+        }
+    }
+
+    #[test]
+    fn selected_wide_lines_and_stderr_are_not_preview_capped() {
+        use parrot_domain::contracts::process_output::{
+            ProcessOutputRegions, ProcessOutputSelection,
+        };
+        let text = format!("[stdout]\n{}\n[stderr]\nwarning", "€".repeat(70000));
+        let regions = ProcessOutputRegions::partition(&text);
+        let output = format_selected_regions(
+            &selection_templates(),
+            &regions,
+            ProcessOutputSelection {
+                head: true,
+                middle: true,
+                tail: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(output, format!("Selected saved output:\n{text}"));
+    }
+
+    fn selection_templates() -> PromptTemplateCatalog {
+        PromptTemplateCatalog::from_content(
+            "",
+            &BTreeMap::from([
+                ("HOME".to_owned(), "/fixture/home".to_owned()),
+                ("XDG_CONFIG_HOME".to_owned(), "/fixture/config".to_owned()),
+                ("XDG_STATE_HOME".to_owned(), "/fixture/state".to_owned()),
+                ("XDG_DATA_HOME".to_owned(), "/fixture/data".to_owned()),
+                ("WORKDIR".to_owned(), "/fixture/workspace".to_owned()),
+            ]),
+        )
+        .unwrap()
+        .1
+    }
+
+    #[test]
     fn templated_result_formats_notice_preview_and_plain_sections() {
         let templates = PromptTemplateCatalog::from_content(
             "",
@@ -1023,6 +1169,7 @@ pub(crate) mod tests {
             stdout: String::new(),
             stderr: String::new(),
             blob_path: Some(PathBuf::from("/fixture/blob.dat")),
+            assessed_output: None,
             spill_preview: Some(OutputPreview {
                 head: "first".into(),
                 tail: "last".into(),
@@ -1040,6 +1187,7 @@ pub(crate) mod tests {
         );
         let wide = ProcessResult {
             spill_preview: None,
+            assessed_output: None,
             ..spilled
         };
         assert_eq!(
@@ -1053,6 +1201,7 @@ pub(crate) mod tests {
             stderr: "failure".into(),
             blob_path: None,
             spill_preview: None,
+            assessed_output: None,
             blob_metadata: None,
             spill_limit: MAX_OUTPUT_CHARACTERS,
         };

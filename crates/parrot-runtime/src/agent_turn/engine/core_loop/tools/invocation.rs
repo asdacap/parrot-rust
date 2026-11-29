@@ -161,7 +161,10 @@ impl<S: AccessSnapshot + 'static> RuntimeTools<'_, S> {
                             FailureKind::Argument,
                         ))
                     })?;
-                if self.config.output_blobs.is_oversized(&text) {
+                if result.presentation
+                    == parrot_domain::contracts::tools::ToolOutputPresentation::Bounded
+                    && self.config.output_blobs.is_oversized(&text)
+                {
                     let store = self.config.output_blobs.clone();
                     let blob_source = text.clone();
                     let path = tokio::task::spawn_blocking(move || {

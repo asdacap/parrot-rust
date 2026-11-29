@@ -80,6 +80,7 @@ pub struct ToolOutput {
     pub yielded_process: Option<YieldedShellProcess>,
     pub outcome: ToolOutcome,
     pub display_result: Option<String>,
+    pub presentation: parrot_domain::contracts::tools::ToolOutputPresentation,
 }
 impl ToolOutput {
     pub fn text(text: impl Into<String>) -> Self {
@@ -90,6 +91,7 @@ impl ToolOutput {
             yielded_process: None,
             outcome: ToolOutcome::Completed,
             display_result: None,
+            presentation: parrot_domain::contracts::tools::ToolOutputPresentation::Bounded,
         }
     }
 }

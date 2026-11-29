@@ -855,6 +855,7 @@ impl Services {
             steer: Arc::new(NeverSteer),
             monitor_sink: Arc::new(self.clone()),
             safety_gate: None,
+            output_assessor: None,
         })
     }
 }

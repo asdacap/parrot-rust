@@ -582,6 +582,7 @@ impl Fixture {
             permissions: durable_permission_factory(None, Arc::new(Diagnostics)),
             command_permissions: durable_command_permission_factory(None, Arc::new(Diagnostics)),
             command_classifier: None,
+            output_assessor: None,
             safety_classifier_defaults: (
                 configuration.models.safety_classifier.enabled,
                 configuration.models.decision_model.clone(),
