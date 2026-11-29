@@ -115,23 +115,30 @@ impl ShellWaitResult {
         if let Some(result) = &self.result {
             return format_result_with_templates(templates, result);
         }
+        let running = templates
+            .render(
+                "exec-command.running",
+                &[("name".to_owned(), self.name.clone().into())],
+                &NeverCancelled,
+            )
+            .map_err(|error| io::Error::other(error.to_string()))?;
         if let Some(yielded) = &self.yielded_process
             && let (Some(stdout), Some(stderr)) = (&yielded.stdout_path, &yielded.stderr_path)
         {
             return Ok(format!(
-                "{}\nProcess output is streaming.\nstdout: {}\nstderr: {}",
-                self.name,
+                "{}\nProcess output is streaming at these paths.\nstdout: {}\nstderr: {}",
+                running,
                 stdout.display(),
                 stderr.display()
             ));
         }
         let text = String::from_utf16_lossy(&self.output);
         Ok(if text.is_empty() {
-            self.name.clone()
+            running
         } else if text.ends_with('\n') {
-            format!("{text}{}", self.name)
+            format!("{text}{running}")
         } else {
-            format!("{text}\n{}", self.name)
+            format!("{text}\n{running}")
         })
     }
 }

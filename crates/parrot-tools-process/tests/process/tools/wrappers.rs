@@ -1468,7 +1468,7 @@ async fn pipe_yield_live_paths_metadata_claim_duplicate_and_reuse_are_real_owner
     assert_eq!(
         initial.text,
         format!(
-            "live-pipe\nProcess output is streaming.\nstdout: {}\nstderr: {}",
+            "Process yielded and is still running.\nprocess_name: live-pipe\nUse the wait tool to wait for completion.\nProcess output is streaming at these paths.\nstdout: {}\nstderr: {}",
             stdout.display(),
             stderr.display()
         )
@@ -1552,6 +1552,21 @@ async fn yielded_exec_delivers_real_completion_and_generates_an_omitted_name() {
     .expect("run_async waited for the configured automatic yield time");
     let yielded = result.yielded_process.unwrap();
     assert!(yielded.name.starts_with("shell-"));
+    assert!(
+        result
+            .text
+            .contains("Process yielded and is still running.")
+    );
+    assert!(
+        result
+            .text
+            .contains(&format!("process_name: {}", yielded.name))
+    );
+    assert!(
+        result
+            .text
+            .contains("Use the wait tool to wait for completion.")
+    );
     assert_eq!(fixture.owner.observe_active().len(), 1);
     fs::write(fixture.directory.0.join("release"), "").unwrap();
     let rows = fixture.sink.rows(1).await;
@@ -1656,7 +1671,7 @@ async fn environment_survives_yield_and_the_completed_name_can_be_reused() {
     assert!(
         initial
             .text
-            .starts_with("later\nProcess output is streaming.\nstdout: ")
+            .starts_with("Process yielded and is still running.\nprocess_name: later\nUse the wait tool to wait for completion.\nProcess output is streaming at these paths.\nstdout: ")
     );
     assert!(initial.text.contains("\nstderr: "));
     let claim = fixture.owner.claim("later").await.unwrap();
