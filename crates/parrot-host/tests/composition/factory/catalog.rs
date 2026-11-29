@@ -877,6 +877,9 @@ mod fixture_support {
                 workspace: Arc::new(self.clone()),
                 read_only_prefixes: vec!["printf".into()],
                 exec_command_yield_after: std::time::Duration::from_secs(10),
+                exec_command_policy: Arc::new(
+                    parrot_tools_process::process::tools::ExecCommandPolicy::new(true, false),
+                ),
                 steer: Arc::new(NeverSteer),
                 monitor_sink: Arc::new(self.clone()),
                 safety_gate: None,
@@ -1547,7 +1550,7 @@ fn output_conversion_preserves_artifacts_opaque_ids_optional_paths_and_activity(
         let output = output_to_runtime(catalog::Output {
             text: "body".into(),
             image_artifacts: vec![artifact.clone()],
-            steers: Vec::new(),
+            steers: vec!["command advisory".into()],
             outcome: files::FileToolOutcome::ImageBudgetExceeded,
             yielded_process: Some(YieldedShellProcess {
                 process_id: "00001-opaque".into(),
@@ -1562,6 +1565,7 @@ fn output_conversion_preserves_artifacts_opaque_ids_optional_paths_and_activity(
             presentation: parrot_domain::contracts::tools::ToolOutputPresentation::Bounded,
         });
         assert_eq!(output.text, "body");
+        assert_eq!(output.steers, ["command advisory"]);
         assert_eq!(output.image_artifacts, vec![artifact.clone()]);
         assert_eq!(output.outcome, ToolOutcome::ImageBudgetExceeded);
         let yielded = output.yielded_process.unwrap();

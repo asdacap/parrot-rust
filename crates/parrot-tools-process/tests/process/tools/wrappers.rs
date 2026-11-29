@@ -35,9 +35,9 @@ use parrot_tools_process::process::ownership::monitor::{
 };
 use parrot_tools_process::process::ownership::owner::{ProcessAgent, ShellProcessOwner};
 use parrot_tools_process::process::tools::{
-    CommandRequest, ProcessInvocation, ProcessResolver, ProcessTool, ProcessToolFactory,
-    ProcessToolKind, ProcessToolResult, ProcessToolServices, ProcessWorkspace, ResolvedProcess,
-    SteerSignal,
+    CommandRequest, ExecCommandPolicy, ProcessInvocation, ProcessResolver, ProcessTool,
+    ProcessToolFactory, ProcessToolKind, ProcessToolResult, ProcessToolServices, ProcessWorkspace,
+    ResolvedProcess, SteerSignal,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -475,6 +475,10 @@ impl Fixture {
             exec_command_yield_after: Duration::from_millis(
                 configuration.runtime.exec_command_yield_after_ms as u64,
             ),
+            exec_command_policy: Arc::new(ExecCommandPolicy::new(
+                configuration.runtime.exec_command_reject_sleep,
+                configuration.runtime.exec_command_strip_leading_sleep,
+            )),
             steer: Arc::clone(&steer),
             monitor_sink: sink.clone(),
             safety_gate: None,
@@ -1191,25 +1195,28 @@ async fn invalid_wrapper_arguments_have_source_exact_errors_and_never_launch() {
 }
 
 #[tokio::test]
-async fn redundant_cd_and_leading_sleep_rejections_do_not_reserve_names() {
-    let fixture = Fixture::new();
+async fn redundant_cd_executes_and_leading_sleep_rejections_do_not_reserve_names() {
+    let fixture = Fixture::with_configuration("exec_command_strip_leading_sleep: false\n");
     let root = fixture.directory.0.to_str().unwrap();
-    for (command, target) in [
-        (format!("cd {root} && pwd"), root),
-        ("cd . && pwd".into(), "."),
-        ("cd $WORKDIR && pwd".into(), "$WORKDIR"),
-        ("cd ${WORKDIR} && pwd".into(), "${WORKDIR}"),
-        (format!("cd \"{root}\" && pwd"), root),
-        (format!("cd {root}"), root),
-    ] {
+    for (index, command) in [
+        format!("cd {root} && pwd"),
+        "cd . && pwd".into(),
+        "cd $WORKDIR && pwd".into(),
+        "cd ${WORKDIR} && pwd".into(),
+        format!("cd \"{root}\" && pwd"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let result = fixture.exec(json!({"command":command})).await;
-        assert_eq!(
-            result.text,
-            format!(
-                "error: The current directory is already '{target}'. Do not change to that directory again. This saves tokens."
-            )
-        );
+        completed(&result.text, 0, &format!("s\n[stdout]\n{root}\n"));
+        assert_eq!(result.steers.len(), usize::from(index == 0));
+        if index == 0 {
+            assert!(result.steers[0].contains(root));
+            assert!(result.steers[0].contains("consumes tokens unnecessarily"));
+        }
     }
+    let launched = fixture.launcher.records.lock().unwrap().len();
     for command in [
         "sleep 30",
         "sleep",
@@ -1227,7 +1234,7 @@ async fn redundant_cd_and_leading_sleep_rejections_do_not_reserve_names() {
         );
         assert!(result.yielded_process.is_none());
     }
-    assert!(fixture.launcher.records.lock().unwrap().is_empty());
+    assert_eq!(fixture.launcher.records.lock().unwrap().len(), launched);
     let reused = fixture
         .exec(json!({"command":"printf free","name":"not-reserved"}))
         .await;
@@ -1248,6 +1255,10 @@ async fn redundant_cd_and_leading_sleep_rejections_do_not_reserve_names() {
         .exec(json!({"command":"printf x; sleep 0.05; printf y"}))
         .await;
     completed(&embedded.text, 0, "s\n[stdout]\nxy");
+    let waited = fixture
+        .exec(json!({"command":"wait && printf waited"}))
+        .await;
+    completed(&waited.text, 0, "s\n[stdout]\nwaited");
     let qualified = fixture.exec(json!({"command":"command sleep 0"})).await;
     assert!(
         qualified
@@ -1262,6 +1273,181 @@ async fn redundant_cd_and_leading_sleep_rejections_do_not_reserve_names() {
             .text
             .contains("Do not start an exec_command command with 'sleep'")
     );
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn redundant_cd_steer_is_configurable_once_per_session_across_concurrent_calls() {
+    let fixture = Fixture::with_configuration(
+        "prompt_templates:\n  exec-command.redundant-cd:\n    template: 'Avoid redundant cd to {target}.'\n",
+    );
+    let normal = fixture.exec(json!({"command":"printf normal"})).await;
+    completed(&normal.text, 0, "s\n[stdout]\nnormal");
+    assert!(normal.steers.is_empty());
+    fs::create_dir(fixture.directory.0.join("sub")).unwrap();
+    let changed = fixture
+        .exec(json!({"command":"cd sub && printf elsewhere"}))
+        .await;
+    completed(&changed.text, 0, "s\n[stdout]\nelsewhere");
+    assert!(changed.steers.is_empty());
+    let (first, second) = tokio::join!(
+        fixture.exec(json!({"command":"cd . && printf first"})),
+        fixture.exec(json!({"command":"cd . && printf second"})),
+    );
+    completed(&first.text, 0, "s\n[stdout]\nfirst");
+    completed(&second.text, 0, "s\n[stdout]\nsecond");
+    let steers = first
+        .steers
+        .into_iter()
+        .chain(second.steers)
+        .collect::<Vec<_>>();
+    assert_eq!(steers, ["Avoid redundant cd to .."]);
+    let subsequent = fixture
+        .exec(json!({"command":"cd . && printf later"}))
+        .await;
+    completed(&subsequent.text, 0, "s\n[stdout]\nlater");
+    assert!(subsequent.steers.is_empty());
+
+    let other_session = Fixture::new();
+    let independent = other_session
+        .exec(json!({"command":"cd . && printf independent"}))
+        .await;
+    completed(&independent.text, 0, "s\n[stdout]\nindependent");
+    assert_eq!(independent.steers.len(), 1);
+    fixture.finish().await;
+    other_session.finish().await;
+}
+
+#[tokio::test]
+async fn disabled_sleep_check_runs_sleep_commands() {
+    let fixture = Fixture::with_configuration(
+        "exec_command_reject_sleep: false\nexec_command_strip_leading_sleep: false\n",
+    );
+    let result = fixture
+        .exec(json!({"command":"sleep 0 && printf awake"}))
+        .await;
+    completed(&result.text, 0, "s\n[stdout]\nawake");
+    assert!(result.steers.is_empty());
+    assert_eq!(fixture.launcher.records.lock().unwrap().len(), 1);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn leading_sleep_filter_runs_the_remaining_command_and_steers_each_time() {
+    let fixture = Fixture::new();
+    for _ in 0..2 {
+        let result = fixture
+            .exec(json!({"command":"sleep 0 && printf awake"}))
+            .await;
+        completed(&result.text, 0, "s\n[stdout]\nawake");
+        assert_eq!(result.steers.len(), 1);
+        assert!(result.steers[0].contains("sleep command was filtered"));
+        assert!(result.steers[0].contains("wait tool instead"));
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn leading_sleep_filter_preserves_bash_lists_expansions_and_redirections() {
+    let fixture = Fixture::with_configuration(
+        "exec_command_strip_leading_sleep: true\nexec_command_reject_sleep: false\nprompt_templates:\n  exec-command.sleep-filtered:\n    template: 'Sleep was filtered. Use wait instead.'\n",
+    );
+    let bin = fixture.directory.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let sleep = bin.join("sleep");
+    fs::write(
+        &sleep,
+        format!(
+            "#!{}\nprintf unfiltered-sleep\n",
+            fixture.launcher.shell.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&sleep, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    for (command, expected) in [
+        ("sleep 30 && printf awake", "awake"),
+        ("sleep 30; printf awake", "awake"),
+        ("sleep 30\nprintf awake", "awake"),
+        ("sleep 30 || printf unexpected", ""),
+        ("sleep 30", ""),
+        ("sleep 30 | cat", ""),
+        ("sleep 30 |& cat", ""),
+        ("  sleep '30; printf unexpected' && printf awake", "awake"),
+        (
+            "sleep \"$(printf expanded > \"$WORKDIR/expanded\")\" && printf awake",
+            "awake",
+        ),
+        (
+            "sleep 30 > \"$WORKDIR/sleep-output\"; printf awake",
+            "awake",
+        ),
+    ] {
+        let result = fixture
+            .exec(json!({"command":command,"env":{"PATH":path,"POSIXLY_CORRECT":"1"}}))
+            .await;
+        assert!(
+            result.text.starts_with("Process exited with code 0 after "),
+            "{command}: {}",
+            result.text
+        );
+        if expected.is_empty() {
+            assert!(
+                !result.text.contains("[stdout]"),
+                "{command}: {}",
+                result.text
+            );
+        } else {
+            completed(&result.text, 0, &format!("s\n[stdout]\n{expected}"));
+        }
+        assert_eq!(
+            result.steers,
+            ["Sleep was filtered. Use wait instead."],
+            "{command}"
+        );
+    }
+    let redirect_failure = fixture
+        .exec(json!({
+            "command":"sleep 30 > \"$WORKDIR/missing/output\"; printf survived",
+            "env":{"PATH":path,"POSIXLY_CORRECT":"1"},
+        }))
+        .await;
+    assert!(
+        redirect_failure
+            .text
+            .starts_with("Process exited with code 0 after ")
+    );
+    assert!(redirect_failure.text.contains("[stdout]\nsurvived"));
+    assert_eq!(
+        redirect_failure.steers,
+        ["Sleep was filtered. Use wait instead."]
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.directory.0.join("expanded")).unwrap(),
+        "expanded"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.directory.0.join("sleep-output")).unwrap(),
+        ""
+    );
+    for (command, expected) in [
+        ("printf 'sleep 30'", "sleep 30"),
+        ("printf before; sleep 30", "beforeunfiltered-sleep"),
+        ("(sleep 30)", "unfiltered-sleep"),
+        ("SLEEP=1 sleep 30", "unfiltered-sleep"),
+        ("command sleep 30", "unfiltered-sleep"),
+        ("printf '%s' \"$(sleep 30)\"", "unfiltered-sleep"),
+    ] {
+        let result = fixture
+            .exec(json!({"command":command,"env":{"PATH":path}}))
+            .await;
+        completed(&result.text, 0, &format!("s\n[stdout]\n{expected}"));
+        assert!(result.steers.is_empty(), "{command}");
+    }
+    let launched = fixture.launcher.records.lock().unwrap().len();
+    let invalid = fixture.exec(json!({"command":"sleep 30 && ("})).await;
+    assert!(invalid.text.contains("invalid Bash syntax"));
+    assert_eq!(fixture.launcher.records.lock().unwrap().len(), launched);
     fixture.finish().await;
 }
 
@@ -2269,6 +2455,7 @@ fn services_with_gate(
         workspace: Arc::clone(&services.workspace),
         read_only_prefixes: services.read_only_prefixes.clone(),
         exec_command_yield_after: services.exec_command_yield_after,
+        exec_command_policy: Arc::clone(&services.exec_command_policy),
         steer: Arc::clone(&services.steer),
         monitor_sink: Arc::clone(&services.monitor_sink),
         safety_gate: gate,

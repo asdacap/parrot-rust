@@ -218,6 +218,50 @@ fn environment_templates_reject_invalid_syntax_even_in_dormant_branches() {
 }
 
 #[test]
+fn exec_command_sleep_rejection_defaults_to_true_and_accepts_only_booleans() {
+    let settings = read(&root()).unwrap();
+    assert!(settings.exec_command_reject_sleep);
+    assert_eq!(settings.snapshot()["execCommandRejectSleep"], true);
+
+    let mut node = root();
+    node.set("exec_command_reject_sleep", scalar("false"));
+    let settings = read(&node).unwrap();
+    assert!(!settings.exec_command_reject_sleep);
+    assert_eq!(settings.snapshot()["execCommandRejectSleep"], false);
+
+    for value in ["", "yes", "null", "1"] {
+        let mut node = root();
+        node.set("exec_command_reject_sleep", scalar(value));
+        assert_eq!(
+            error(&node),
+            "exec_command_reject_sleep must be true or false"
+        );
+    }
+}
+
+#[test]
+fn exec_command_leading_sleep_stripping_defaults_to_false_and_accepts_only_booleans() {
+    let settings = read(&root()).unwrap();
+    assert!(!settings.exec_command_strip_leading_sleep);
+    assert_eq!(settings.snapshot()["execCommandStripLeadingSleep"], false);
+
+    let mut node = root();
+    node.set("exec_command_strip_leading_sleep", scalar("true"));
+    let settings = read(&node).unwrap();
+    assert!(settings.exec_command_strip_leading_sleep);
+    assert_eq!(settings.snapshot()["execCommandStripLeadingSleep"], true);
+
+    for value in ["", "yes", "null", "1"] {
+        let mut node = root();
+        node.set("exec_command_strip_leading_sleep", scalar(value));
+        assert_eq!(
+            error(&node),
+            "exec_command_strip_leading_sleep must be true or false"
+        );
+    }
+}
+
+#[test]
 fn exec_automatic_yield_time_requires_a_positive_integer() {
     for value in ["0", "-1", "1.5", "null", "true", "2147483648"] {
         let mut node = root();
