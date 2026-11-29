@@ -216,7 +216,7 @@ tool_output_spill_limit_bytes: 65536
 # Byte limit above which inline process output spills to a saved file with a
 # first/last-lines preview instead of staying inline.
 process_output_spill_limit_bytes: 15360
-process_output_usefulness_enabled: true
+process_output_usefulness_enabled: false
 process_output_usefulness:
   head_instructions: >-
     First, assess whether the first five lines in regions.head help the agent understand

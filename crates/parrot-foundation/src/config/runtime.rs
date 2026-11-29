@@ -338,7 +338,7 @@ impl RuntimeSettings {
         let process_output_usefulness_enabled = match root.get("process_output_usefulness_enabled")
         {
             Some(value) => boolean(Some(value), "process_output_usefulness_enabled")?,
-            None => true,
+            None => false,
         };
         let stall_steps = if root.get("stall_steps").is_some() {
             positive_integer(root, "stall_steps", "stall_steps")?

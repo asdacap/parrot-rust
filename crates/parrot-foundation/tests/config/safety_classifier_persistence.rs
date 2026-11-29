@@ -62,10 +62,10 @@ fn failed_safety_classifier_write_does_not_change_the_in_memory_setting() {
 }
 
 #[test]
-fn output_usefulness_flag_defaults_enabled_and_can_be_disabled() {
+fn output_usefulness_flag_defaults_disabled_and_can_be_enabled() {
     let fixture = ConfigFixture::new();
     assert!(
-        fixture
+        !fixture
             .configured("")
             .unwrap()
             .runtime
@@ -129,11 +129,11 @@ fn output_usefulness_flag_defaults_enabled_and_can_be_disabled() {
 }
 
 #[test]
-fn output_usefulness_missing_runtime_key_defaults_enabled() {
+fn output_usefulness_missing_runtime_key_defaults_disabled() {
     let mut root = parrot_foundation::config::configuration::source_predefined_content().unwrap();
     root.remove("process_output_usefulness_enabled");
     assert!(
-        parrot_foundation::config::runtime::RuntimeSettings::read(
+        !parrot_foundation::config::runtime::RuntimeSettings::read(
             &root,
             &parrot_foundation::config::node::Node::mapping(Vec::new()),
             &super::fixtures::environment()

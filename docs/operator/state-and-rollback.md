@@ -141,10 +141,11 @@ binary. Source Markdown changes require rebuilding and are not hot-reloaded.
 
 ## Large exec output selection
 
-`process_output_usefulness_enabled` defaults to `true`. When completed exec output
-exceeds `process_output_spill_limit_bytes`, Parrot saves the complete output and
-asks the selected `decision_model` which regions are useful. One request asks
-about the first five lines, the last five non-overlapping lines, and the entire
+`process_output_usefulness_enabled` defaults to `false`. When enabled, Parrot
+assesses completed exec output above `process_output_spill_limit_bytes`. It saves
+the complete output and asks the selected `decision_model` which regions are
+useful. One request asks about the first five lines, the last five non-overlapping
+lines, and the entire
 middle section, in that order. Parrot includes useful regions in their original
 order and marks omitted regions. Completion metadata and the saved-file notice
 remain available even if no region is useful.
@@ -161,13 +162,16 @@ or cannot accept the request, Parrot retains the existing bounded preview and
 saved-file notice. Cancelling an observation does not start a second assessment.
 The complete saved output remains available through the read tool.
 
-To disable assessment, set this top-level key in `config.yaml` and restart the
+To enable assessment, set this top-level key in `config.yaml` and restart the
 host so it loads the changed configuration. Edit an existing key rather than
 adding a duplicate.
 
 ```yaml
-process_output_usefulness_enabled: false
+process_output_usefulness_enabled: true
 ```
+
+Set the key to `false` or remove it to disable assessment. An explicit `true`
+override continues to enable assessment.
 
 When disabled, Parrot sends no output-assessment requests and restores the
 existing preview and spill behavior. This flag is independent of the command
