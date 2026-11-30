@@ -39,7 +39,12 @@ impl ProviderUsage for RequestUsage<'_> {
                 self.input_tokens = Some(completed.input_tokens);
             }
             self.recorder
-                .record_request(self.selected, request.reasoning.as_ref(), completed)
+                .record_request(
+                    self.selected,
+                    request.reasoning.as_ref(),
+                    completed,
+                    protocol::RequestPurpose::REQUEST_PURPOSE_TURN,
+                )
                 .await
         })
     }
@@ -87,6 +92,7 @@ impl<S: AccessSnapshot> parrot_core::Provider for RuntimeProvider<'_, S> {
                 query,
                 profile_prompt: prompt,
                 events: self.events,
+                usage: self.usage,
             };
             self.compactor
                 .compact(

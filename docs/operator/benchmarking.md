@@ -59,13 +59,16 @@ The `payload.type` key is the snake_case oneof field name from
 Payload values follow these rules:
 
 - Optional fields are omitted when unset.
-- Proto enums serialize as their integer value.
+- Proto enums serialize as their integer value, except a compaction's
+  `trigger` and a request's `purpose`, which serialize as their names.
 - Repeated and nested message fields (for example `yielded_process` and
   `artifacts`) are omitted. Repeated scalar fields such as `tool_call_ids`
   remain arrays.
 - Events appear in stream order. `RequestUsageRecorded` carries per-provider-
   request token counts, costs, and tool call ids, which trajectory consumers
-  use for context and cost metrics.
+  use for context and cost metrics. Its `purpose` is `turn` for a turn's
+  request and `compaction` for each request a compaction makes, which has no
+  tool call ids and leaves the context size at zero.
 
 ## Steerable JSONL input
 

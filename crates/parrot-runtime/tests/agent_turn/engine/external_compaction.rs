@@ -455,3 +455,72 @@ async fn canceling_running_external_compaction_preserves_already_queued_next_com
     assert!(!fixture.jsonl().contains("canceled summary must not commit"));
     runtime.close().await;
 }
+
+#[tokio::test]
+async fn compaction_records_each_summary_request_usage_apart_from_the_context_size() {
+    let fixture = Fixture::new();
+    fixture.seed().await;
+    let mut summary = Step::complete_with_input("compact summary", 123);
+    if let Ok(completion) = &mut summary.completion {
+        completion.output_tokens = 45;
+        completion.cost = Some(7_000_000);
+    }
+    let provider = Scripted::new(vec![Step::complete("provider answer"), summary]);
+    let runtime = fixture
+        .runtime(
+            provider.clone(),
+            Arc::new(Tools::default()),
+            vec![],
+            Arc::new(Signal::new()),
+            0,
+        )
+        .await;
+    let sent = runtime
+        .send("current question", protocol::Delivery::DELIVERY_STEER)
+        .await;
+    assert_eq!(
+        bounded(sent.execution.join()).await.unwrap().status,
+        ExecutionStatus::Succeeded
+    );
+    assert!(
+        bounded(
+            runtime
+                .session
+                .compact_context(None, Arc::new(NeverCancelled))
+        )
+        .await
+        .unwrap()
+        .reduced
+    );
+    let usage = fixture
+        .events()
+        .await
+        .into_iter()
+        .filter(|event| event.has_request_usage_recorded())
+        .map(|event| event.request_usage_recorded().clone())
+        .collect::<Vec<_>>();
+    assert_eq!(usage.len(), provider.requests.lock().unwrap().len());
+    let purposes = usage
+        .iter()
+        .map(|request| request.purpose.enum_value().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        purposes,
+        [
+            protocol::RequestPurpose::REQUEST_PURPOSE_TURN,
+            protocol::RequestPurpose::REQUEST_PURPOSE_COMPACTION,
+        ]
+    );
+    let compaction = &usage[1];
+    assert_eq!(
+        (compaction.input_tokens, compaction.output_tokens),
+        (123, 45)
+    );
+    assert!((compaction.input_cost + compaction.output_cost - 0.007).abs() < 1e-12);
+    assert!(compaction.tool_call_ids.is_empty());
+    assert_eq!(compaction.context_size, 0);
+    let statistics = runtime.session.backend().usage().capture();
+    assert_eq!(statistics.own.totals.input_tokens, 17 + 123);
+    assert_eq!(statistics.context_size, 17);
+    runtime.close().await;
+}

@@ -332,7 +332,7 @@ async fn oversized_recovery_uses_the_shared_core_summary_without_publishing_priv
             .iter()
             .filter(|event| event.has_request_usage_recorded())
             .count(),
-        1
+        2
     );
     assert_eq!(provider.stream_closes.load(Ordering::SeqCst), 3);
     runtime.close().await;

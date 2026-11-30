@@ -3,7 +3,7 @@ use parrot_domain::{
         async_ops::{BoxFuture, Cancellation},
         paths::{RootOrigin, SelectedSessionRoot},
     },
-    protocol::messages::parrot::{AgentStarted, Event},
+    protocol::messages::parrot::{AgentStarted, Event, RequestPurpose},
     values::accounting::{AgentSessionStatistics, AgentUsageKey},
 };
 use parrot_provider::{
@@ -176,7 +176,12 @@ async fn actual_sqlite_request_facts_reuse_live_stats_and_rehydrate_exact_usage(
     let mut first = completion(17, 9);
     first.tool_calls = vec![call("call")];
     recorder
-        .record_request(&selected, None, &first)
+        .record_request(
+            &selected,
+            None,
+            &first,
+            RequestPurpose::REQUEST_PURPOSE_TURN,
+        )
         .await
         .unwrap();
     let own = recorder.capture();
@@ -192,9 +197,14 @@ async fn actual_sqlite_request_facts_reuse_live_stats_and_rehydrate_exact_usage(
         effort: String::new(),
         summary: "auto".into(),
     };
-    same.record_request(&selected, Some(&effort), &completion(23, 11))
-        .await
-        .unwrap();
+    same.record_request(
+        &selected,
+        Some(&effort),
+        &completion(23, 11),
+        RequestPurpose::REQUEST_PURPOSE_TURN,
+    )
+    .await
+    .unwrap();
     let persisted = repository.events().replay().await.unwrap();
     let requests: Vec<_> = persisted
         .iter()
@@ -255,7 +265,12 @@ async fn cached_price_presence_raw_negative_totals_and_zero_context_are_preserve
     let recorder = root_recorder(&fixture, &repository, Arc::new(EventBroker::new())).await;
     let mut selected = model();
     recorder
-        .record_request(&selected, None, &completion(17, 9))
+        .record_request(
+            &selected,
+            None,
+            &completion(17, 9),
+            RequestPurpose::REQUEST_PURPOSE_TURN,
+        )
         .await
         .unwrap();
     selected
@@ -263,7 +278,12 @@ async fn cached_price_presence_raw_negative_totals_and_zero_context_are_preserve
         .fields
         .insert(ModelMetadataFields::CACHED_INPUT_PRICE);
     recorder
-        .record_request(&selected, None, &completion(17, 9))
+        .record_request(
+            &selected,
+            None,
+            &completion(17, 9),
+            RequestPurpose::REQUEST_PURPOSE_TURN,
+        )
         .await
         .unwrap();
     selected.model.context_window = 0;
@@ -277,11 +297,17 @@ async fn cached_price_presence_raw_negative_totals_and_zero_context_are_preserve
                 output_tokens: -4,
                 ..Completion::default()
             },
+            RequestPurpose::REQUEST_PURPOSE_TURN,
         )
         .await
         .unwrap();
     recorder
-        .record_request(&selected, None, &Completion::default())
+        .record_request(
+            &selected,
+            None,
+            &Completion::default(),
+            RequestPurpose::REQUEST_PURPOSE_TURN,
+        )
         .await
         .unwrap();
     let persisted = repository.events().replay().await.unwrap();
@@ -332,7 +358,12 @@ async fn tool_facts_link_actual_requests_are_deduplicated_and_keep_context() {
         summary: "auto".into(),
     };
     recorder
-        .record_request(&model(), Some(&effort), &completed)
+        .record_request(
+            &model(),
+            Some(&effort),
+            &completed,
+            RequestPurpose::REQUEST_PURPOSE_TURN,
+        )
         .await
         .unwrap();
     recorder.record_tool(23, &call("linked")).await.unwrap();
@@ -401,7 +432,12 @@ async fn actual_parent_chain_receives_cumulative_not_own_or_context_usage_and_re
     .await
     .unwrap();
     recorder
-        .record_request(&model(), None, &completion(17, 9))
+        .record_request(
+            &model(),
+            None,
+            &completion(17, 9),
+            RequestPurpose::REQUEST_PURPOSE_TURN,
+        )
         .await
         .unwrap();
     recorder.record_tool(1, &call("legacy")).await.unwrap();
@@ -452,7 +488,12 @@ async fn foreign_statistics_handles_are_rejected_and_failed_append_does_not_appl
     repository.events().database().close().await.unwrap();
     assert!(
         recorder
-            .record_request(&model(), None, &completion(17, 9))
+            .record_request(
+                &model(),
+                None,
+                &completion(17, 9),
+                RequestPurpose::REQUEST_PURPOSE_TURN
+            )
             .await
             .is_err()
     );

@@ -321,6 +321,7 @@ where
             query: query.clone(),
             profile_prompt: prompt.clone(),
             events,
+            usage: &self.usage,
         };
         let replacement = self
             .compactor
