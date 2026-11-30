@@ -136,6 +136,7 @@ impl StartupFixture {
     }
     fn claim(&self) -> WorkingDirectoryClaim {
         WorkingDirectoryClaim::new(self.roots.current().state(), self.runtime.clone())
+            .with_session_layout(self.roots.session_layout())
     }
     fn admit(&self, foreign: bool) -> Arc<SessionActivationLease> {
         let mut runtime = self.runtime.clone();
@@ -144,6 +145,7 @@ impl StartupFixture {
         }
         let id = UserSessionId::parse("existing").unwrap();
         let admission = WorkingDirectoryClaim::new(self.roots.current().state(), runtime)
+            .with_session_layout(self.roots.session_layout())
             .create_fresh(&self.root, &id)
             .unwrap();
         let index = SessionIndex::new(
@@ -666,6 +668,43 @@ async fn no_sandbox_rejects_attachment_including_after_an_ownership_race() {
         bounded(owner_server.close()).await.unwrap();
         bounded(local_server.close()).await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn explicit_session_root_resumes_in_place_instead_of_managed_discovery() {
+    let mut fixture = StartupFixture::new();
+    let root = fixture.root.join("chosen-session");
+    fixture.roots = fixture
+        .roots
+        .clone()
+        .with_session_root(&root, &fixture.root)
+        .unwrap();
+    fixture.admit(false).release().unwrap();
+    let endpoint = Endpoint::new(&fixture, "load");
+    let mut server = fixture.server(endpoint.clone(), false).await;
+    let mut local = fixture.client(&server);
+    let opened = bounded(
+        fixture
+            .startup(local.client().unwrap().clone(), false)
+            .open(ChatSessionStart::ResumeLatest, false, &Stop::new()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(opened.session.id, "existing");
+    assert_eq!(fixture.configurations.load(Ordering::SeqCst), 0);
+    assert!(endpoint.calls.lock().unwrap().created.is_empty());
+    assert!(root.join("meta.json").is_file());
+    assert!(
+        !fixture
+            .roots
+            .current()
+            .state()
+            .join("sessions/existing")
+            .exists()
+    );
+    drop(opened);
+    local.close();
+    bounded(server.close()).await.unwrap();
 }
 
 #[tokio::test]

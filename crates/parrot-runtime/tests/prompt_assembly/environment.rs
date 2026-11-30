@@ -89,6 +89,45 @@ fn actual_selected_resources_render_compressed_environment_and_literal_overrides
 }
 
 #[test]
+fn fixed_session_root_renders_identical_main_agent_paths_for_different_session_ids() {
+    use parrot_foundation::paths::ApplicationRoots;
+    use std::collections::HashMap;
+
+    let root = PathBuf::from(std::env::var("TMPDIR").unwrap())
+        .join(format!("fixed-path-environment-{}", std::process::id()));
+    let roots = ApplicationRoots::resolve(&HashMap::new())
+        .with_session_root(&root, &root)
+        .unwrap();
+    let (_, router) = route(Vec::new());
+    let selection = router.resolve("unused/vendor/model").unwrap();
+    let mut prompts = Vec::new();
+    for session in ["session-first", "session-second"] {
+        let id = UserSessionId::parse(session).unwrap();
+        let resources = UserSessionResources::new(
+            roots.select_new(&id, &root).unwrap(),
+            id,
+            ProjectWorkspace::from_resolved(root.clone(), root.clone(), None, None),
+        )
+        .unwrap();
+        let scratch = resources.agent_scratch(&["main"]).unwrap();
+        let environment = AgentPathEnvironment::from_resources(&resources, &scratch).unwrap();
+        let prompt = environment
+            .prompt_provider(templates(""))
+            .materialize(&identity())
+            .unwrap()
+            .build(&selection)
+            .unwrap();
+        assert!(prompt.contains("AGENT_DIR = $WORKDIR/root-agents/main"));
+        assert!(prompt.contains("AGENT_SCRATCH_DIR = $WORKDIR/root-agents/main/scratch"));
+        assert!(prompt.contains("SCRATCH_DIR = $WORKDIR/scratch"));
+        assert!(!prompt.contains(session));
+        prompts.push(prompt);
+    }
+    assert_eq!(prompts[0], prompts[1]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn cli_discovery_calls_actual_injected_locator_sorted_and_macos_excludes_only_expected_bwrap() {
     let mut visited = Vec::new();
     let value = CliUtilityAvailability::inspect(

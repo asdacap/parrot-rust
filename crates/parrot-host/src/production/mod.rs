@@ -315,7 +315,8 @@ impl ProductionHost {
                 current_state.clone(),
                 config.roots.legacy().state().to_owned(),
             )
-            .map_err(internal)?,
+            .map_err(internal)?
+            .with_session_layout(config.roots.session_layout().clone()),
             runtime.clone(),
             configuration.legacy_path_read_fallback,
         ));
@@ -328,6 +329,8 @@ impl ProductionHost {
             Arc::new(StorageWorkspace),
             config.diagnostics.clone(),
         ));
+        let catalog = SessionCatalog::new(&current_state)
+            .with_session_layout(config.roots.session_layout().clone());
         let host = Arc::new(NativeSessionHost {
             roots: config.roots,
             workspace,
@@ -337,7 +340,7 @@ impl ProductionHost {
         let service = Arc::new(ParrotService::new(
             models,
             store,
-            SessionCatalog::new(&current_state),
+            catalog,
             factory,
             host.clone(),
             Arc::new(WorkingDirectoryClaim::new(&current_state, runtime)),

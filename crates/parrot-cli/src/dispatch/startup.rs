@@ -318,7 +318,8 @@ impl LocalChatStartup {
                 OwnershipRoots::new(
                     self.roots.current().state().to_owned(),
                     self.roots.legacy().state().to_owned(),
-                )?,
+                )?
+                .with_session_layout(self.roots.session_layout().clone()),
                 self.runtime.clone(),
                 self.legacy_path_read_fallback,
             );

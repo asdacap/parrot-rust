@@ -257,6 +257,29 @@ uses the existing create-session path and normal ownership checks. The previous
 session's database and artifacts remain intact. `/clear` cannot resolve a refusal
 that occurs before the interactive chat starts.
 
+To select an exact local session directory, run:
+
+```sh
+parrot chat --session-root /path/to/stable-session
+```
+
+Relative paths resolve against the launch working directory. A missing directory
+creates a session at that exact path. Run the same command again to resume or join
+that session instead of the workspace's latest session. Use this option each time
+you open that directory. Sessions outside the managed state directory do not
+appear in the ordinary `parrot sessions` list.
+
+The main agent uses `<root>/root-agents/main`, its scratch directory uses
+`<root>/root-agents/main/scratch`, and shared scratch uses `<root>/scratch`.
+These paths do not include the generated session ID. This stabilizes the path
+environment prompt section, not the entire prompt.
+
+The root must not exist when you create a session. An existing empty, incomplete,
+or invalid directory is refused. A failed initial creation can leave an incomplete
+root. Inspect it before choosing another path. `--new-session` also refuses an
+occupied root and does not replace its contents. `--session-root` cannot be used
+with `--connect`.
+
 An older binary can continue to use its untouched old sessions after all current
 owners have stopped. Opening a new-format session with an older binary is
 unsupported. Keep complete session backups and follow the

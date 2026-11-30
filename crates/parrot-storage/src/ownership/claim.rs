@@ -1,6 +1,7 @@
 use super::runtime::{fingerprint_host, random_id};
 use super::types::*;
 use crate::history_files::json::HistoryJsonFormatter;
+use parrot_domain::contracts::paths::SessionDirectoryLayout;
 use parrot_domain::values::identifiers::UserSessionId;
 use sha2::{Digest, Sha256};
 use std::{
@@ -14,6 +15,7 @@ pub struct WorkingDirectoryClaim {
     state_directory: PathBuf,
     runtime: RuntimeIdentity,
     activation_guard: Option<ActivationGuard>,
+    workspace_associations_directory: &'static str,
 }
 impl WorkingDirectoryClaim {
     pub fn new(state_directory: impl Into<PathBuf>, runtime: RuntimeIdentity) -> Self {
@@ -21,7 +23,15 @@ impl WorkingDirectoryClaim {
             state_directory: state_directory.into(),
             runtime,
             activation_guard: None,
+            workspace_associations_directory: "workspaces",
         }
+    }
+    pub fn with_session_layout(mut self, layout: &SessionDirectoryLayout) -> Self {
+        self.workspace_associations_directory = match layout {
+            SessionDirectoryLayout::Managed => "workspaces",
+            SessionDirectoryLayout::Fixed(_) => "explicit-workspaces",
+        };
+        self
     }
     pub fn with_activation_guard(mut self, guard: ActivationGuard) -> Self {
         self.activation_guard = Some(guard);
@@ -429,7 +439,7 @@ impl WorkingDirectoryClaim {
     }
     fn workspace_directory(&self, canonical: &str) -> PathBuf {
         self.owners_directory()
-            .join("workspaces")
+            .join(self.workspace_associations_directory)
             .join(Self::fingerprint(canonical))
     }
     fn activation_directory(&self, id: &UserSessionId) -> PathBuf {

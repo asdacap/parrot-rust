@@ -9,6 +9,13 @@ pub enum RootOrigin {
     Legacy,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum SessionDirectoryLayout {
+    #[default]
+    Managed,
+    Fixed(PathBuf),
+}
+
 /// An invalid selected root or app-generated internal relative path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InvalidSessionPath;

@@ -75,6 +75,7 @@ pub enum ChatSessionStart {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChatOptions {
     pub session_start: ChatSessionStart,
+    pub session_root: String,
     pub model: String,
     pub model_overridden: bool,
     pub variant: Option<String>,
@@ -94,6 +95,7 @@ impl Default for ChatOptions {
     fn default() -> Self {
         Self {
             session_start: ChatSessionStart::ResumeLatest,
+            session_root: String::new(),
             model: DEFAULT_MODEL.into(),
             model_overridden: false,
             variant: None,
@@ -251,6 +253,15 @@ fn parse_chat(arguments: &[String]) -> Result<ChatOptions, UsageError> {
                 options.token_file = value.clone();
                 index += 1;
             }
+            ("--session-root", Some(value)) if !value.is_empty() && !value.starts_with("--") => {
+                options.session_root = value.clone();
+                index += 1;
+            }
+            ("--session-root", _) => {
+                return Err(UsageError::usage(
+                    "usage: parrot chat --session-root <path>",
+                ));
+            }
             ("--new-session", _) => options.session_start = ChatSessionStart::Fresh,
             ("--basic", _) => options.basic = true,
             ("--no-sandbox", _) => options.no_sandbox = true,
@@ -296,6 +307,11 @@ fn parse_chat(arguments: &[String]) -> Result<ChatOptions, UsageError> {
     if options.no_sandbox && !options.connect.is_empty() {
         return Err(UsageError::usage(
             "--no-sandbox cannot be used with --connect; restart the owning host with --no-sandbox instead",
+        ));
+    }
+    if !options.session_root.is_empty() && !options.connect.is_empty() {
+        return Err(UsageError::usage(
+            "--session-root cannot be used with --connect; it selects a local session directory",
         ));
     }
     options.prompt = words.join(" ");

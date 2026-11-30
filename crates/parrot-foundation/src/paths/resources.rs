@@ -19,14 +19,6 @@ impl<W> UserSessionResources<W> {
         id: UserSessionId,
         workspace: W,
     ) -> io::Result<Self> {
-        if selected_root
-            .path()
-            .file_name()
-            .and_then(|name| name.to_str())
-            != Some(id.value())
-        {
-            return Err(invalid("session root and user session id must agree"));
-        }
         Ok(Self {
             selected_root,
             id,

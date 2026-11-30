@@ -1,4 +1,5 @@
 use super::SessionMeta;
+use parrot_domain::contracts::paths::SessionDirectoryLayout;
 use parrot_domain::values::identifiers::UserSessionId;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -44,25 +45,42 @@ impl SessionCatalogEntry {
 #[derive(Clone, Debug)]
 pub struct SessionCatalog {
     sessions_directory: PathBuf,
+    layout: SessionDirectoryLayout,
 }
 
 impl SessionCatalog {
     pub fn new(selected_state_directory: impl Into<PathBuf>) -> Self {
         Self {
             sessions_directory: selected_state_directory.into().join("sessions"),
+            layout: SessionDirectoryLayout::Managed,
         }
     }
 
+    pub fn with_session_layout(mut self, layout: SessionDirectoryLayout) -> Self {
+        self.layout = layout;
+        self
+    }
+
     pub fn find(&self, id: &UserSessionId) -> Option<SessionCatalogEntry> {
-        let directory = self.sessions_directory.join(id.value());
+        let directory = match &self.layout {
+            SessionDirectoryLayout::Managed => self.sessions_directory.join(id.value()),
+            SessionDirectoryLayout::Fixed(root) => root.clone(),
+        };
         if !directory.is_dir() {
             return None;
         }
-        Some(read_entry(&directory, id.clone()))
+        Some(
+            read_entry(&directory)
+                .filter(|entry| &entry.id == id)
+                .unwrap_or_else(|| SessionCatalogEntry::corrupt(id.clone())),
+        )
     }
 
     /// Invalid directory names are omitted; each valid but corrupt session is isolated.
     pub fn list(&self) -> Vec<SessionCatalogEntry> {
+        if let SessionDirectoryLayout::Fixed(root) = &self.layout {
+            return read_entry(root).into_iter().collect();
+        }
         let entries = match fs::read_dir(&self.sessions_directory) {
             Ok(entries) => entries,
             Err(_) => return Vec::new(),
@@ -82,52 +100,40 @@ impl SessionCatalog {
             let Some(id) = UserSessionId::try_parse(name) else {
                 continue;
             };
-            listed.push(read_entry(&directory, id));
+            listed.push(
+                read_entry(&directory)
+                    .filter(|entry| entry.id == id)
+                    .unwrap_or_else(|| SessionCatalogEntry::corrupt(id)),
+            );
         }
         listed
     }
 }
 
-fn read_entry(directory: &Path, expected_id: UserSessionId) -> SessionCatalogEntry {
+fn read_entry(directory: &Path) -> Option<SessionCatalogEntry> {
     if is_symlink(directory) {
-        return SessionCatalogEntry::corrupt(expected_id);
+        return None;
     }
     let metadata_path = directory.join("meta.json");
     if is_symlink(&metadata_path) {
-        return SessionCatalogEntry::corrupt(expected_id);
+        return None;
     }
-    let contents = match fs::read_to_string(&metadata_path) {
-        Ok(contents) => contents,
-        Err(_) => return SessionCatalogEntry::corrupt(expected_id),
-    };
-    let metadata: SessionMeta = match serde_json::from_str(&contents) {
-        Ok(metadata) => metadata,
-        Err(_) => return SessionCatalogEntry::corrupt(expected_id),
-    };
-    let Some(id) = metadata.id.as_deref().and_then(UserSessionId::try_parse) else {
-        return SessionCatalogEntry::corrupt(expected_id);
-    };
-    let Some(working_directory) = metadata
+    let contents = fs::read_to_string(&metadata_path).ok()?;
+    let metadata: SessionMeta = serde_json::from_str(&contents).ok()?;
+    let id = metadata.id.as_deref().and_then(UserSessionId::try_parse)?;
+    let working_directory = metadata
         .working_directory
         .as_deref()
-        .filter(|value| !value.is_empty() && Path::new(value).is_absolute())
-    else {
-        return SessionCatalogEntry::corrupt(expected_id);
-    };
-    let Some(provider_id) = metadata
+        .filter(|value| !value.is_empty() && Path::new(value).is_absolute())?;
+    let provider_id = metadata
         .provider_id
         .as_deref()
-        .filter(|value| !value.is_empty())
-    else {
-        return SessionCatalogEntry::corrupt(expected_id);
-    };
-    let Some(model) = metadata.model.as_deref().filter(|value| !value.is_empty()) else {
-        return SessionCatalogEntry::corrupt(expected_id);
-    };
-    if id != expected_id {
-        return SessionCatalogEntry::corrupt(expected_id);
-    }
-    SessionCatalogEntry {
+        .filter(|value| !value.is_empty())?;
+    let model = metadata
+        .model
+        .as_deref()
+        .filter(|value| !value.is_empty())?;
+    Some(SessionCatalogEntry {
         id,
         state: SessionCatalogState::Inactive,
         working_directory: working_directory.to_owned(),
@@ -138,7 +144,7 @@ fn read_entry(directory: &Path, expected_id: UserSessionId) -> SessionCatalogEnt
         mode: metadata.mode,
         last_opened_at: metadata.last_opened_at,
         created_at: metadata.created_at,
-    }
+    })
 }
 
 fn is_symlink(path: &Path) -> bool {

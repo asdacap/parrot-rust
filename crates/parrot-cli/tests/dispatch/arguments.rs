@@ -24,6 +24,31 @@ fn bare_parrot_is_chat_not_help() {
 }
 
 #[test]
+fn chat_session_root_is_not_part_of_the_prompt() {
+    let actual = chat(&["chat", "--session-root", "./stable-session", "hello"]);
+    assert_eq!(actual.prompt, "hello");
+    assert_eq!(actual.session_root, "./stable-session");
+}
+
+#[test]
+fn chat_rejects_missing_session_root_and_remote_selection() {
+    for arguments in [
+        args(&["chat", "--session-root"]),
+        args(&["chat", "--session-root", "--basic"]),
+        args(&["chat", "--session-root", ""]),
+        args(&[
+            "chat",
+            "--session-root",
+            "./stable",
+            "--connect",
+            "unix:/server",
+        ]),
+    ] {
+        assert!(parse(&arguments).is_err(), "{arguments:?}");
+    }
+}
+
+#[test]
 fn chat_preserves_nonpersistent_overrides_and_prompt_order() {
     let actual = chat(&[
         "chat",

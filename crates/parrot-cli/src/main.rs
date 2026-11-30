@@ -570,8 +570,12 @@ impl Application {
                 redirected = false;
             }
             let environment: HashMap<_, _> = std::env::vars().collect();
-            let roots = ApplicationRoots::resolve(&environment);
+            let mut roots = ApplicationRoots::resolve(&environment);
             let directory = std::env::current_dir()?;
+            if !options.session_root.is_empty() {
+                roots = roots
+                    .with_session_root(std::path::Path::new(&options.session_root), &directory)?;
+            }
             let workspace = ordinary_workspace_resolver()(&directory).map_err(command_failure)?;
             let local = self.local_host(
                 configuration

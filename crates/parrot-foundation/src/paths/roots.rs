@@ -1,5 +1,5 @@
 use super::{StatePaths, invalid, normalize};
-use parrot_domain::contracts::paths::{RootOrigin, SelectedSessionRoot};
+use parrot_domain::contracts::paths::{RootOrigin, SelectedSessionRoot, SessionDirectoryLayout};
 use parrot_domain::values::config::PathPlatform;
 use parrot_domain::values::identifiers::UserSessionId;
 use std::collections::HashMap;
@@ -12,11 +12,13 @@ pub struct ApplicationRoots {
     current: StatePaths,
     legacy: StatePaths,
     user_home: PathBuf,
+    session_layout: SessionDirectoryLayout,
 }
 
 impl ApplicationRoots {
     pub fn resolve(environment: &HashMap<String, String>) -> Self {
         Self {
+            session_layout: SessionDirectoryLayout::Managed,
             current: StatePaths::resolve(environment),
             legacy: StatePaths::for_application(environment, "parrotdotnet"),
             user_home: environment
@@ -34,6 +36,18 @@ impl ApplicationRoots {
     }
     pub fn user_home(&self) -> &Path {
         &self.user_home
+    }
+
+    pub fn with_session_root(mut self, path: &Path, current_directory: &Path) -> io::Result<Self> {
+        let path = normalize(path, current_directory, PathPlatform::current())?;
+        validate_session_directory(&path)?;
+        self.session_layout =
+            SessionDirectoryLayout::Fixed(selected(path, RootOrigin::Current)?.path().to_owned());
+        Ok(self)
+    }
+
+    pub fn session_layout(&self) -> &SessionDirectoryLayout {
+        &self.session_layout
     }
 
     /// Selects the new application root without creating a session or acquiring
@@ -60,7 +74,7 @@ impl ApplicationRoots {
         if validate_session_directory(&current)? {
             return selected(current, RootOrigin::Current).map(Some);
         }
-        if legacy_enabled {
+        if legacy_enabled && self.session_layout == SessionDirectoryLayout::Managed {
             let legacy = self.session_path(&self.legacy, id, current_directory)?;
             if validate_session_directory(&legacy)? {
                 return selected(legacy, RootOrigin::Legacy).map(Some);
@@ -75,11 +89,14 @@ impl ApplicationRoots {
         id: &UserSessionId,
         current_directory: &Path,
     ) -> io::Result<PathBuf> {
-        normalize(
-            &paths.state().join("sessions").join(id.value()),
-            current_directory,
-            PathPlatform::current(),
-        )
+        match &self.session_layout {
+            SessionDirectoryLayout::Managed => normalize(
+                &paths.state().join("sessions").join(id.value()),
+                current_directory,
+                PathPlatform::current(),
+            ),
+            SessionDirectoryLayout::Fixed(path) => Ok(path.clone()),
+        }
     }
 }
 

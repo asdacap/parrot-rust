@@ -3,6 +3,42 @@ use parrot_foundation::paths::{ApplicationRoots, StatePaths};
 use std::collections::HashMap;
 use std::path::Path;
 
+#[test]
+fn explicit_session_root_keeps_main_agent_paths_independent_of_session_id() {
+    use parrot_domain::values::project_workspace::ProjectWorkspace;
+    use parrot_foundation::paths::UserSessionResources;
+
+    let fixture = Fixture::new();
+    let root = fixture.0.join("stable-session");
+    let roots = fixture
+        .roots()
+        .with_session_root(Path::new("stable-session"), &fixture.0)
+        .unwrap();
+    for id in ["session-first", "session-second"] {
+        let id = parrot_domain::values::identifiers::UserSessionId::parse(id).unwrap();
+        let selected = roots.select_new(&id, &fixture.0).unwrap();
+        assert_eq!(selected.path(), root);
+        let resources = UserSessionResources::new(
+            selected,
+            id.clone(),
+            ProjectWorkspace::from_resolved(fixture.0.clone(), fixture.0.clone(), None, None),
+        )
+        .unwrap();
+        let agent = resources.agent_scratch(&["main"]).unwrap();
+        assert_eq!(resources.scratch_directory(), root.join("scratch"));
+        assert_eq!(agent.root(), root.join("root-agents/main"));
+        assert_eq!(agent.scratch_path(), root.join("root-agents/main/scratch"));
+        assert_eq!(
+            roots
+                .discover_session(&id, true, &fixture.0)
+                .unwrap()
+                .unwrap()
+                .path(),
+            root
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn non_unicode_environment_does_not_panic() {

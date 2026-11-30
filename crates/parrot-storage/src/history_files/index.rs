@@ -45,11 +45,6 @@ impl SessionIndex {
                 "session workspace must be an absolute launch directory",
             ));
         }
-        if root.path().file_name().and_then(|name| name.to_str()) != Some(id.value()) {
-            return Err(Error::invalid_input(
-                "selected session directory does not match session id",
-            ));
-        }
         Ok(Self {
             shared: Arc::new(SessionIndexState {
                 metadata_path: root.path().join("meta.json"),

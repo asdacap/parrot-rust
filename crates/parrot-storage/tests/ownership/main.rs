@@ -5,6 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod fixed_roots;
 mod identity_safety;
 mod identity_storage;
 mod selected_roots;

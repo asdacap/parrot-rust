@@ -3,7 +3,7 @@ use super::{
     RuntimeIdentity, WorkingDirectoryClaim,
 };
 use crate::history_files::{SessionCatalog, SessionCatalogEntry, SessionCatalogState};
-use parrot_domain::contracts::paths::{RootOrigin, SelectedSessionRoot};
+use parrot_domain::contracts::paths::{RootOrigin, SelectedSessionRoot, SessionDirectoryLayout};
 use parrot_domain::values::identifiers::UserSessionId;
 use std::collections::BTreeMap;
 use std::fs;
@@ -17,6 +17,7 @@ use std::sync::Arc;
 pub struct OwnershipRoots {
     current: PathBuf,
     legacy: PathBuf,
+    layout: SessionDirectoryLayout,
 }
 impl OwnershipRoots {
     pub fn new(current: PathBuf, legacy: PathBuf) -> io::Result<Self> {
@@ -32,7 +33,18 @@ impl OwnershipRoots {
                 ));
             }
         }
-        Ok(Self { current, legacy })
+        Ok(Self {
+            current,
+            legacy,
+            layout: SessionDirectoryLayout::Managed,
+        })
+    }
+    pub fn with_session_layout(mut self, layout: SessionDirectoryLayout) -> Self {
+        self.layout = layout;
+        self
+    }
+    pub fn session_layout(&self) -> &SessionDirectoryLayout {
+        &self.layout
     }
     pub fn current(&self) -> &Path {
         &self.current
@@ -58,8 +70,10 @@ pub struct SessionAdmissions {
 impl SessionAdmissions {
     pub fn new(roots: OwnershipRoots, runtime: RuntimeIdentity, legacy_enabled: bool) -> Self {
         Self {
-            current: WorkingDirectoryClaim::new(roots.current.clone(), runtime.clone()),
-            legacy: WorkingDirectoryClaim::new(roots.legacy.clone(), runtime),
+            current: WorkingDirectoryClaim::new(roots.current.clone(), runtime.clone())
+                .with_session_layout(roots.session_layout()),
+            legacy: WorkingDirectoryClaim::new(roots.legacy.clone(), runtime)
+                .with_session_layout(roots.session_layout()),
             roots,
             legacy_enabled,
         }
@@ -72,6 +86,9 @@ impl SessionAdmissions {
     }
 
     pub fn discover_latest(&self, workspace: &Path) -> io::Result<SessionAdmission> {
+        if let SessionDirectoryLayout::Fixed(root) = &self.roots.layout {
+            return self.discover_fixed(workspace, root);
+        }
         let canonical = WorkingDirectoryClaim::canonicalize(workspace)?;
         let Some(current) = self.current.workspace_associations(&canonical)? else {
             return Ok(unselected(ClaimDisposition::Corrupt));
@@ -165,6 +182,44 @@ impl SessionAdmissions {
         })
     }
 
+    fn discover_fixed(&self, workspace: &Path, root: &Path) -> io::Result<SessionAdmission> {
+        if !directory_exists(root)? {
+            return Ok(unselected(ClaimDisposition::Fresh));
+        }
+        let catalog = SessionCatalog::new(self.roots.current())
+            .with_session_layout(self.roots.layout.clone());
+        let Some(entry) = catalog.list().into_iter().next() else {
+            return Ok(unselected(ClaimDisposition::Corrupt));
+        };
+        let canonical = WorkingDirectoryClaim::canonicalize(workspace)?;
+        if WorkingDirectoryClaim::canonicalize(Path::new(&entry.working_directory))? != canonical {
+            return Ok(unselected(ClaimDisposition::Corrupt));
+        }
+        let (status, corrupt) = self.current.activation_status(&entry.id, &canonical)?;
+        if corrupt {
+            return Ok(unselected(ClaimDisposition::Corrupt));
+        }
+        let disposition = if status == ActivationStatus::Inactive {
+            ClaimDisposition::Resumed
+        } else {
+            ClaimDisposition::Live
+        };
+        Ok(SessionAdmission {
+            selected_root: Some(self.selected_root(&entry.id, RootOrigin::Current)?),
+            admission: AdmissionResult {
+                disposition,
+                session_id: Some(entry.id.clone()),
+                activation_lease: None,
+                intent: Some(OpenIntent {
+                    operation: OpenOperation::Resume,
+                    session_id: entry.id,
+                    working_directory: workspace.to_string_lossy().into_owned(),
+                    canonical_workspace_identity: canonical,
+                }),
+            },
+        })
+    }
+
     pub fn open_default(&self, workspace: &Path) -> io::Result<SessionAdmission> {
         let discovered = self.discover_latest(workspace)?;
         match (
@@ -189,9 +244,18 @@ impl SessionAdmissions {
             return Ok(refused(root, disposition, id));
         }
         let claim = self.guarded_claim(RootOrigin::Current);
+        let admission = claim.create_fresh(workspace, id)?;
+        if admission.activation_lease.is_some()
+            && matches!(self.roots.layout, SessionDirectoryLayout::Fixed(_))
+        {
+            if let Some(parent) = root.path().parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::create_dir(root.path())?;
+        }
         Ok(SessionAdmission {
             selected_root: Some(root),
-            admission: claim.create_fresh(workspace, id)?,
+            admission,
         })
     }
 
@@ -203,6 +267,13 @@ impl SessionAdmissions {
     ) -> io::Result<SessionAdmission> {
         let origin = self.resume_origin(id)?;
         let root = self.selected_root(id, origin)?;
+        if matches!(self.roots.layout, SessionDirectoryLayout::Fixed(_))
+            && self
+                .resume_metadata(id)?
+                .is_none_or(|entry| entry.state == SessionCatalogState::Corrupt)
+        {
+            return Ok(refused(root, ClaimDisposition::Corrupt, id));
+        }
         if let Some(disposition) = self.safety(id, workspace, take_over)? {
             return Ok(refused(root, disposition, id));
         }
@@ -216,10 +287,15 @@ impl SessionAdmissions {
     /// Read metadata from the same eligible root that a resume would select.
     pub fn resume_metadata(&self, id: &UserSessionId) -> io::Result<Option<SessionCatalogEntry>> {
         let origin = self.resume_origin(id)?;
-        Ok(SessionCatalog::new(self.claim(origin).state_directory()).find(id))
+        Ok(SessionCatalog::new(self.claim(origin).state_directory())
+            .with_session_layout(self.roots.layout.clone())
+            .find(id))
     }
 
     fn resume_origin(&self, id: &UserSessionId) -> io::Result<RootOrigin> {
+        if matches!(self.roots.layout, SessionDirectoryLayout::Fixed(_)) {
+            return Ok(RootOrigin::Current);
+        }
         let current = self.roots.current.join("sessions").join(id.value());
         if directory_exists(&current)? || !self.legacy_path_read_fallback() {
             Ok(RootOrigin::Current)
@@ -265,11 +341,14 @@ impl SessionAdmissions {
         id: &UserSessionId,
         origin: RootOrigin,
     ) -> io::Result<SelectedSessionRoot> {
-        let root = self
-            .claim(origin)
-            .state_directory()
-            .join("sessions")
-            .join(id.value());
+        let root = match &self.roots.layout {
+            SessionDirectoryLayout::Managed => self
+                .claim(origin)
+                .state_directory()
+                .join("sessions")
+                .join(id.value()),
+            SessionDirectoryLayout::Fixed(root) => root.clone(),
+        };
         directory_exists(&root)?;
         SelectedSessionRoot::new(materialize(&root)?, origin)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
