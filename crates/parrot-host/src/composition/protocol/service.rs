@@ -549,6 +549,9 @@ impl ParrotService {
     ) -> Result<wire::SendMessageResponse> {
         let delivery = match request.delivery.enum_value() {
             Ok(wire::Delivery::DELIVERY_STEER) => wire::Delivery::DELIVERY_STEER,
+            Ok(wire::Delivery::DELIVERY_STEER_NON_INTERRUPTING) => {
+                wire::Delivery::DELIVERY_STEER_NON_INTERRUPTING
+            }
             Ok(wire::Delivery::DELIVERY_QUEUE) => wire::Delivery::DELIVERY_QUEUE,
             _ => return Err(invalid("a prompt needs a delivery")),
         };

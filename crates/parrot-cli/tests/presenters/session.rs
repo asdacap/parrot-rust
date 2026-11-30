@@ -726,14 +726,21 @@ fn steer_remains_pending_across_turn_boundaries_until_its_own_promotion() {
     let mut presenter = configured(120);
     presenter.observe(&start("root")).unwrap();
     presenter.observe(&child("root")).unwrap();
-    for (id, content) in [("first", "first steer"), ("second", "second steer")] {
+    for (id, content, delivery) in [
+        (
+            "first",
+            "first steer",
+            wire::Delivery::DELIVERY_STEER_NON_INTERRUPTING,
+        ),
+        ("second", "second steer", wire::Delivery::DELIVERY_STEER),
+    ] {
         let admitted = presenter
             .observe(&event(
                 "root",
                 Payload::InputAdmitted(wire::InputAdmitted {
                     input_id: id.into(),
                     content: content.into(),
-                    delivery: wire::Delivery::DELIVERY_STEER.into(),
+                    delivery: delivery.into(),
                     ..Default::default()
                 }),
             ))
@@ -787,14 +794,21 @@ fn steer_remains_pending_across_turn_boundaries_until_its_own_promotion() {
 #[test]
 fn replay_restores_pending_steers_and_commits_only_promoted_ones() {
     let mut presenter = SessionHarness::new(120, false, true);
-    for (id, content) in [("taken", "taken steer"), ("pending", "pending steer")] {
+    for (id, content, delivery) in [
+        (
+            "taken",
+            "taken steer",
+            wire::Delivery::DELIVERY_STEER_NON_INTERRUPTING,
+        ),
+        ("pending", "pending steer", wire::Delivery::DELIVERY_STEER),
+    ] {
         let update = presenter
             .observe(&event(
                 "root",
                 Payload::InputAdmitted(wire::InputAdmitted {
                     input_id: id.into(),
                     content: content.into(),
-                    delivery: wire::Delivery::DELIVERY_STEER.into(),
+                    delivery: delivery.into(),
                     ..Default::default()
                 }),
             ))

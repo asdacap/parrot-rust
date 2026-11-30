@@ -1651,7 +1651,10 @@ impl<S: RestrictableAccessSnapshot + 'static> UserSessionCore<S> {
             )
         };
         mode.prepare().map_err(invalid)?;
-        if delivery == wire::Delivery::DELIVERY_STEER {
+        if matches!(
+            delivery,
+            wire::Delivery::DELIVERY_STEER | wire::Delivery::DELIVERY_STEER_NON_INTERRUPTING
+        ) {
             return session
                 .send(
                     parts,

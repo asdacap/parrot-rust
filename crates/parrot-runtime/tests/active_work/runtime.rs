@@ -1436,6 +1436,90 @@ async fn duplicate_input_does_not_wake_wait_but_new_input_wakes_and_promotes_onc
     h.close().await;
 }
 
+#[tokio::test]
+async fn non_interrupting_steers_start_idle_turns_and_wait_for_normal_promotion() {
+    let h = Harness::new();
+    let _scope = h.scope(None, "root").await;
+    let root = h.factory.get("root");
+    let gate = root.gates(1).remove(0);
+    let sent = root
+        .session
+        .send(
+            vec![ConversationPart::text("initial quiet")],
+            id(),
+            protocol::Delivery::DELIVERY_STEER_NON_INTERRUPTING,
+            IncomingActivity::default(),
+            Arc::new(NeverCancelled),
+        )
+        .await
+        .unwrap();
+    gate.entered().await;
+    let quiet_id = id();
+    root.session
+        .send(
+            vec![ConversationPart::text("pending quiet")],
+            quiet_id.clone(),
+            protocol::Delivery::DELIVERY_STEER_NON_INTERRUPTING,
+            IncomingActivity::default(),
+            Arc::new(NeverCancelled),
+        )
+        .await
+        .unwrap();
+    let service = root.wait_service();
+    let mut waiting = Box::pin(service.wait(WaitDuration::new(10_000).unwrap(), &NeverCancelled));
+    assert_pending(waiting.as_mut()).await;
+    root.session
+        .send(
+            vec![ConversationPart::text("pending quiet")],
+            quiet_id,
+            protocol::Delivery::DELIVERY_STEER_NON_INTERRUPTING,
+            IncomingActivity::default(),
+            Arc::new(NeverCancelled),
+        )
+        .await
+        .unwrap();
+    assert_pending(waiting.as_mut()).await;
+    root.session
+        .send(
+            vec![ConversationPart::text("ordinary wakeup")],
+            id(),
+            protocol::Delivery::DELIVERY_STEER,
+            IncomingActivity::default(),
+            Arc::new(NeverCancelled),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bounded(waiting).await.unwrap(), "wait interrupted");
+    gate.open();
+    assert_eq!(
+        bounded(sent.execution.join()).await.unwrap().status,
+        ExecutionStatus::Succeeded
+    );
+    let conversation = root.history.conversation().await.unwrap();
+    let inputs = conversation
+        .iter()
+        .filter(|entry| entry.message.role == MessageRole::User)
+        .map(|entry| entry.message.parts.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        inputs,
+        [
+            vec![ConversationPart::text("initial quiet")],
+            vec![ConversationPart::text("pending quiet")],
+            vec![ConversationPart::text("ordinary wakeup")],
+        ]
+    );
+    assert_eq!(
+        root.events()
+            .await
+            .iter()
+            .filter(|event| event.has_input_admitted())
+            .count(),
+        3
+    );
+    h.close().await;
+}
+
 struct RejectPublication {
     history: AgentHistoryView,
     broker: Arc<EventBroker>,

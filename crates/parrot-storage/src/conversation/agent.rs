@@ -197,6 +197,12 @@ impl AgentHistoryView {
             .has_pending_inputs(self.agent.clone())
             .await
     }
+    pub async fn has_pending_interrupting_inputs(&self) -> Result<bool, EventError> {
+        self.repository
+            .events
+            .has_pending_interrupting_inputs(self.agent.clone())
+            .await
+    }
     pub async fn notices(
         &self,
         kind: String,

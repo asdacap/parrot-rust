@@ -120,6 +120,8 @@ pub trait DrainBackend: Send + Sync + 'static {
         watermark: i64,
     ) -> BoxFuture<'_, Result<bool, LifecycleError>>;
     fn has_pending_inputs(&self) -> BoxFuture<'_, Result<bool, LifecycleError>>;
+    /// Checks pending input that can release an incoming-input tool wait.
+    fn has_pending_interrupting_inputs(&self) -> BoxFuture<'_, Result<bool, LifecycleError>>;
     fn cancel_pending_input(&self, input_id: String) -> BoxFuture<'_, Result<(), LifecycleError>>;
     fn update_selection(&self, selection: Self::Selection) -> Result<(), LifecycleError>;
     /// Called synchronously under the lifecycle gate; implementations must not
@@ -792,12 +794,15 @@ impl<B: DrainBackend> AgentSession<B> {
             .publish_admission(&admission, publication)
             .await;
         let pending = if admission.created() {
-            Ok(true)
+            Ok(admission.input.delivery != Delivery::DELIVERY_STEER_NON_INTERRUPTING)
         } else {
-            self.inner.backend.has_pending_inputs().await
+            self.inner.backend.has_pending_interrupting_inputs().await
         };
-        let incoming =
-            (admission.created() || pending.as_ref().copied().unwrap_or(false)).then_some(activity);
+        let incoming = pending
+            .as_ref()
+            .copied()
+            .unwrap_or(false)
+            .then_some(activity);
         let (follow_up, execution) = self.wake(incoming);
         published?;
         pending?;
@@ -1427,7 +1432,7 @@ impl<B: DrainBackend> AgentSession<B> {
             let backend = self.inner.backend.clone();
             let done = pending.clone();
             spawn_tracked(&mut state, async move {
-                done.finish(backend.has_pending_inputs().await);
+                done.finish(backend.has_pending_interrupting_inputs().await);
             });
             id
         };
@@ -2037,6 +2042,9 @@ mod task_reaper_tests {
             unreachable!()
         }
         fn has_pending_inputs(&self) -> BoxFuture<'_, Result<bool, LifecycleError>> {
+            unreachable!()
+        }
+        fn has_pending_interrupting_inputs(&self) -> BoxFuture<'_, Result<bool, LifecycleError>> {
             unreachable!()
         }
         fn cancel_pending_input(&self, _: String) -> BoxFuture<'_, Result<(), LifecycleError>> {

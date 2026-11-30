@@ -95,6 +95,10 @@ impl DrainBackend for Backend {
         Box::pin(async { Ok(false) })
     }
 
+    fn has_pending_interrupting_inputs(&self) -> BoxFuture<'_, Result<bool, LifecycleError>> {
+        self.has_pending_inputs()
+    }
+
     fn cancel_pending_input(&self, _: String) -> BoxFuture<'_, Result<(), LifecycleError>> {
         Box::pin(async { panic!("wake/mutation stress has no admitted inputs") })
     }

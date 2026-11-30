@@ -297,6 +297,8 @@ enum Delivery {
   DELIVERY_STEER       = 1;
   // When the turn would otherwise stop, so it starts a turn of its own.
   DELIVERY_QUEUE       = 2;
+  // Joins the running turn without releasing incoming-input tool waits.
+  DELIVERY_STEER_NON_INTERRUPTING = 3;
 }
 
 // The message id is the sender's, not the server's: re-sending after a dropped

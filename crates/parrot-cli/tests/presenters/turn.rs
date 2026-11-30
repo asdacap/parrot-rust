@@ -452,23 +452,25 @@ fn turn_stream_commits_only_monitor_receipts_without_contents_or_promotion_dupli
             }),
         ),
     ];
-    for (owner, id, content) in [
+    for (owner, id, content, delivery) in [
         (
             "root",
             "root-batch",
             "Monitor watch (ticks):\nfirst\nsecond",
+            wire::Delivery::DELIVERY_STEER_NON_INTERRUPTING,
         ),
         (
             "child",
             "child-batch",
             "Monitor child-watch (ticks):\nthird",
+            wire::Delivery::DELIVERY_STEER,
         ),
     ] {
         events.push(event(
             owner,
             Payload::InputAdmitted(wire::InputAdmitted {
                 input_id: id.into(),
-                delivery: wire::Delivery::DELIVERY_STEER.into(),
+                delivery: delivery.into(),
                 source: wire::InputSource::INPUT_SOURCE_MONITOR.into(),
                 content: content.into(),
                 ..Default::default()

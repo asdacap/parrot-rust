@@ -70,7 +70,8 @@ Payload values follow these rules:
 ## Steerable JSONL input
 
 Add `--jsonl-input` to feed the session one JSON command per stdin line instead
-of one whole prompt. Each line holds a single `text` field:
+of one whole prompt. Each line holds a `text` string and an optional
+`non_interrupting` boolean:
 
 ```json
 {"text": "Fix the failing test"}
@@ -80,9 +81,24 @@ The run is a sequence of turns. The first line starts the first turn. A line
 that arrives while a turn is running is delivered as a steer and joins that
 turn. A completed turn leaves the session idle, and a line that arrives while
 the session is idle is queued to start the next turn, because there is no
-running turn left to steer into. Blank lines are ignored. A line without a
-`text` string ends the run with exit code 1. The run continues to stdin EOF and
-ends when the running turn settles. The exit code is 0 when every turn completed
+running turn left to steer into.
+
+Set `non_interrupting` to `true` to add guidance without releasing an active
+`wait` or the incoming-input wait inside `exec_command`:
+
+```json
+{"text": "Also check the documentation", "non_interrupting": true}
+```
+
+The marked message still joins the running turn at the next normal input-promotion
+point. It also does not release a later wait while the message remains pending.
+It is not queued for a separate turn. While idle, the marked message starts a
+turn as usual. Omission or `false` preserves ordinary steer behavior. Process
+completion, timeouts, cancellation, and other wake causes remain unchanged.
+
+Blank lines are ignored. A line without a `text` string or with a non-boolean
+`non_interrupting` value ends the run with exit code 1. The run continues to stdin
+EOF and ends when the running turn settles. The exit code is 0 when every turn completed
 and 1 otherwise. Use `--jsonl-input` with `--basic` or a non-terminal output.
 
 Use `--jsonl <file>` with `--jsonl-input` to log the events of every turn to

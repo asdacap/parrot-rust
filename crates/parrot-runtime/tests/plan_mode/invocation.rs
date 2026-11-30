@@ -83,6 +83,9 @@ impl DrainBackend for Consumer {
     fn has_pending_inputs(&self) -> BoxFuture<'_, Result<bool, LifecycleError>> {
         Box::pin(async { Ok(*self.pending.lock().unwrap()) })
     }
+    fn has_pending_interrupting_inputs(&self) -> BoxFuture<'_, Result<bool, LifecycleError>> {
+        self.has_pending_inputs()
+    }
     fn cancel_pending_input(&self, _: String) -> BoxFuture<'_, Result<(), LifecycleError>> {
         Box::pin(async {
             *self.pending.lock().unwrap() = false;

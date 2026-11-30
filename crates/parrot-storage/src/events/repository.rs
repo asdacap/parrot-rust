@@ -80,6 +80,10 @@ impl EventRepository {
         self.transaction(move |tx| inputs::has_pending(tx, &agent))
             .await
     }
+    pub async fn has_pending_interrupting_inputs(&self, agent: String) -> Result<bool, EventError> {
+        self.transaction(move |tx| inputs::has_pending_interrupting(tx, &agent))
+            .await
+    }
     /// Reads the first pending steer, otherwise the first queued input, without promotion.
     pub async fn peek_pending_input(
         &self,

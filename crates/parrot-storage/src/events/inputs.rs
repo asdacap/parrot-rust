@@ -8,6 +8,7 @@ use rusqlite::{OptionalExtension, params};
 pub fn delivery_text(delivery: Delivery) -> Result<&'static str, EventError> {
     match delivery {
         Delivery::DELIVERY_STEER => Ok("steer"),
+        Delivery::DELIVERY_STEER_NON_INTERRUPTING => Ok("steer_non_interrupting"),
         Delivery::DELIVERY_QUEUE => Ok("queue"),
         _ => Err(EventError::Argument("delivery is out of range".into())),
     }
@@ -15,6 +16,7 @@ pub fn delivery_text(delivery: Delivery) -> Result<&'static str, EventError> {
 fn parse_delivery(value: &str) -> Result<Delivery, EventError> {
     match value {
         "steer" => Ok(Delivery::DELIVERY_STEER),
+        "steer_non_interrupting" => Ok(Delivery::DELIVERY_STEER_NON_INTERRUPTING),
         "queue" => Ok(Delivery::DELIVERY_QUEUE),
         _ => Err(EventError::Invalid(format!(
             "the input table holds an unknown delivery {value}"
@@ -55,23 +57,36 @@ pub fn pending(
     delivery: Delivery,
     limit: i64,
 ) -> Result<Vec<AdmittedInput>, EventError> {
-    let mut read=tx.prepare("SELECT id, message_id, content FROM input WHERE agent_session = ?1 AND delivery = ?2 AND status = 'pending' ORDER BY sequence LIMIT ?3")?;
+    let second_delivery = match delivery {
+        Delivery::DELIVERY_STEER => Delivery::DELIVERY_STEER_NON_INTERRUPTING,
+        delivery => delivery,
+    };
+    let mut read = tx.prepare("SELECT id, message_id, content, delivery FROM input WHERE agent_session = ?1 AND delivery IN (?2, ?3) AND status = 'pending' ORDER BY sequence LIMIT ?4")?;
     let rows = read
-        .query_map(params![agent, delivery_text(delivery)?, limit], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?
+        .query_map(
+            params![
+                agent,
+                delivery_text(delivery)?,
+                delivery_text(second_delivery)?,
+                limit
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )?
         .collect::<Result<Vec<_>, _>>()?;
     rows.into_iter()
-        .map(|(id, message_id, legacy)| {
+        .map(|(id, message_id, legacy, delivery)| {
             Ok(AdmittedInput {
                 parts: projection::read_input_parts(tx, &id, &legacy)?,
                 id,
                 message_id,
-                delivery,
+                delivery: parse_delivery(&delivery)?,
             })
         })
         .collect()
@@ -88,6 +103,13 @@ pub fn capture_pending_input_ids(
 pub fn has_pending(tx: &Transaction<'_>, agent: &str) -> Result<bool, EventError> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM input WHERE agent_session = ?1 AND status = 'pending')",
+        [agent],
+        |row| row.get(0),
+    )?)
+}
+pub fn has_pending_interrupting(tx: &Transaction<'_>, agent: &str) -> Result<bool, EventError> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM input WHERE agent_session = ?1 AND status = 'pending' AND delivery != 'steer_non_interrupting')",
         [agent],
         |row| row.get(0),
     )?)

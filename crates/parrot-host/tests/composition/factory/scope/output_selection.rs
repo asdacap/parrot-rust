@@ -248,6 +248,114 @@ async fn idle(fixture: &Fixture) {
 }
 
 #[tokio::test]
+async fn non_interrupting_steer_preserves_process_wait_until_completion_or_ordinary_steer() {
+    use parrot_domain::protocol::messages::parrot::Delivery;
+    use parrot_tools_process::process::ownership::owner::ShellProcessOwner;
+
+    for interrupt_after_quiet in [false, true] {
+        let fixture = output_fixture(false, Arc::new(Decisions::default())).await;
+        let hosted = fixture.open().await.unwrap();
+        let arguments = json!({
+            "command": "touch steer-ready; while [[ ! -f steer-release ]]; do sleep 0.01; done; printf 'quiet-completed\\n'",
+            "name": "steer-process",
+            "timeout_ms": 10000,
+        });
+        let mut invocation = Box::pin(invoke(
+            &fixture,
+            &hosted,
+            "steer-wait",
+            "exec_command",
+            arguments,
+        ));
+        let ready = async {
+            while !fixture.root.join("workspace/steer-ready").exists() {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            result = invocation.as_mut() => panic!("process returned before release: {result}"),
+            ready = tokio::time::timeout(Duration::from_secs(20), ready) => ready.unwrap(),
+        }
+        hosted
+            .send(
+                vec![ConversationPart::text("quiet guidance")],
+                "quiet-guidance".into(),
+                Delivery::DELIVERY_STEER_NON_INTERRUPTING,
+                Arc::new(NeverCancelled),
+            )
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), invocation.as_mut())
+                .await
+                .is_err(),
+            "a non-interrupting steer must not yield a running process"
+        );
+        if interrupt_after_quiet {
+            hosted
+                .send(
+                    vec![ConversationPart::text("ordinary guidance")],
+                    "ordinary-guidance".into(),
+                    Delivery::DELIVERY_STEER,
+                    Arc::new(NeverCancelled),
+                )
+                .await
+                .unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(5), invocation.as_mut())
+                .await
+                .unwrap();
+            assert!(result.contains("Process output is streaming"), "{result}");
+            let owner = fixture.root().get_service::<ShellProcessOwner>().unwrap();
+            assert!(
+                owner
+                    .observe_active()
+                    .iter()
+                    .any(|process| process.name == "steer-process")
+            );
+            let claim = owner.claim("steer-process").await.unwrap();
+            std::fs::write(fixture.root.join("workspace/steer-release"), "").unwrap();
+            let completed = tokio::time::timeout(
+                Duration::from_secs(5),
+                claim.wait(None, Box::pin(std::future::pending()), &NeverCancelled),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(!completed.running);
+            let result = completed.result.unwrap();
+            assert_eq!(result.exit_code, 0);
+            assert!(result.stdout.contains("quiet-completed"));
+        } else {
+            std::fs::write(fixture.root.join("workspace/steer-release"), "").unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(5), invocation.as_mut())
+                .await
+                .unwrap();
+            assert!(result.contains("quiet-completed"), "{result}");
+            assert!(!result.contains("Process output is streaming"), "{result}");
+        }
+        drop(invocation);
+        idle(&fixture).await;
+        let events = fixture.user().lease.events.replay().await.unwrap();
+        let quiet = events
+            .iter()
+            .find(|event| {
+                event.has_input_admitted() && event.input_admitted().message_id == "quiet-guidance"
+            })
+            .unwrap()
+            .input_admitted();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.has_input_promoted()
+                    && event.input_promoted().input_id == quiet.input_id)
+                .count(),
+            1
+        );
+        hosted.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn selected_process_output_survives_final_settlement_and_live_model_changes() {
     let decisions = Arc::new(Decisions::default());
     let fixture = output_fixture(true, decisions.clone()).await;

@@ -58,6 +58,178 @@ async fn admit(
         .into_output()
 }
 #[tokio::test]
+async fn non_interrupting_steers_survive_reopen_and_promote_in_mixed_order() {
+    let fixture = Fixture::new();
+    let repository = fixture.repository();
+    admit(
+        &repository,
+        "agent",
+        "queue",
+        "queue",
+        Delivery::DELIVERY_QUEUE,
+    )
+    .await;
+    let mut expected = Vec::new();
+    for (message, delivery) in [
+        ("quiet-one", Delivery::DELIVERY_STEER_NON_INTERRUPTING),
+        ("ordinary", Delivery::DELIVERY_STEER),
+        ("quiet-two", Delivery::DELIVERY_STEER_NON_INTERRUPTING),
+    ] {
+        expected.push(
+            admit(&repository, "agent", message, message, delivery)
+                .await
+                .input,
+        );
+    }
+    repository.database().close().await.unwrap();
+    let repository = fixture.repository();
+    assert_eq!(
+        repository.peek_pending_input("agent".into()).await.unwrap(),
+        Some(expected[0].clone())
+    );
+    let duplicate = admit(
+        &repository,
+        "agent",
+        "quiet-one",
+        "duplicate",
+        Delivery::DELIVERY_STEER_NON_INTERRUPTING,
+    )
+    .await;
+    assert!(!duplicate.created());
+    assert_eq!(duplicate.input, expected[0]);
+    let conflict = repository
+        .admit_input(
+            "agent".into(),
+            "quiet-one".into(),
+            vec![ConversationPart::text("quiet-one")],
+            Delivery::DELIVERY_STEER,
+            |input| admitted("conflict", "agent", input),
+            &NeverCancelled,
+        )
+        .unwrap()
+        .into_completion()
+        .await;
+    assert!(conflict.is_err());
+    let promoted = repository
+        .promote_steers("agent".into(), |input| {
+            let mut event = Event::new();
+            event.id = format!("promote-{}", input.message_id);
+            event.agent_session_id = "agent".into();
+            event.set_input_promoted(InputPromoted {
+                input_id: input.id.clone(),
+                message_id: input.message_id.clone(),
+                ..Default::default()
+            });
+            Ok(event)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        promoted
+            .into_iter()
+            .map(|promotion| promotion.input)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!(
+        repository
+            .promote_steers("agent".into(), |_| panic!("steers must promote only once"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        repository
+            .peek_pending_input("agent".into())
+            .await
+            .unwrap()
+            .unwrap()
+            .message_id,
+        "queue"
+    );
+    repository.database().close().await.unwrap();
+}
+
+#[tokio::test]
+async fn pending_interruption_ignores_only_non_interrupting_steers() {
+    let fixture = Fixture::new();
+    let repository = fixture.repository();
+    let quiet = admit(
+        &repository,
+        "agent",
+        "quiet",
+        "quiet",
+        Delivery::DELIVERY_STEER_NON_INTERRUPTING,
+    )
+    .await;
+    assert!(repository.has_pending_inputs("agent".into()).await.unwrap());
+    assert!(
+        !repository
+            .has_pending_interrupting_inputs("agent".into())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !repository
+            .has_pending_interrupting_inputs("other".into())
+            .await
+            .unwrap()
+    );
+    for (message, delivery) in [
+        ("ordinary", Delivery::DELIVERY_STEER),
+        ("queue", Delivery::DELIVERY_QUEUE),
+    ] {
+        let input = admit(&repository, "agent", message, message, delivery)
+            .await
+            .input;
+        assert!(
+            repository
+                .has_pending_interrupting_inputs("agent".into())
+                .await
+                .unwrap()
+        );
+        repository
+            .cancel_pending_input("agent".into(), input.id.clone(), move || {
+                let mut event = Event::new();
+                event.id = format!("cancel-{message}");
+                event.agent_session_id = "agent".into();
+                event.set_input_canceled(InputCanceled {
+                    input_id: input.id,
+                    ..Default::default()
+                });
+                Ok(event)
+            })
+            .await
+            .unwrap();
+        assert!(
+            !repository
+                .has_pending_interrupting_inputs("agent".into())
+                .await
+                .unwrap()
+        );
+    }
+    repository
+        .cancel_pending_input("agent".into(), quiet.input.id.clone(), move || {
+            let mut event = Event::new();
+            event.id = "cancel-quiet".into();
+            event.agent_session_id = "agent".into();
+            event.set_input_canceled(InputCanceled {
+                input_id: quiet.input.id,
+                ..Default::default()
+            });
+            Ok(event)
+        })
+        .await
+        .unwrap();
+    assert!(!repository.has_pending_inputs("agent".into()).await.unwrap());
+    assert_eq!(
+        repository.peek_pending_input("agent".into()).await.unwrap(),
+        None
+    );
+    repository.database().close().await.unwrap();
+}
+
+#[tokio::test]
 async fn pending_peek_is_read_only_prioritizes_steers_and_retains_queue_sequence() {
     let fixture = Fixture::new();
     let repository = fixture.repository();

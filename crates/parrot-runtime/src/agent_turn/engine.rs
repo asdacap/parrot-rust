@@ -847,6 +847,14 @@ where
                 .map_err(|e| LifecycleError::Failed(e.to_string()))
         })
     }
+    fn has_pending_interrupting_inputs(&self) -> BoxFuture<'_, Result<bool, LifecycleError>> {
+        Box::pin(async move {
+            self.history
+                .has_pending_interrupting_inputs()
+                .await
+                .map_err(|e| LifecycleError::Failed(e.to_string()))
+        })
+    }
     fn cancel_pending_input(&self, input_id: String) -> BoxFuture<'_, Result<(), LifecycleError>> {
         let agent = self.identity.session_id.clone();
         let ids = self.event_id.clone();

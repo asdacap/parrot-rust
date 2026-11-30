@@ -216,7 +216,11 @@ impl EnhancedSessionPresenter {
         match &published.payload {
             Some(Payload::InputAdmitted(input))
                 if foreground
-                    && input.delivery == wire::Delivery::DELIVERY_STEER.into()
+                    && matches!(
+                        input.delivery.enum_value(),
+                        Ok(wire::Delivery::DELIVERY_STEER
+                            | wire::Delivery::DELIVERY_STEER_NON_INTERRUPTING)
+                    )
                     && input.source != wire::InputSource::INPUT_SOURCE_MONITOR.into() =>
             {
                 self.pending_steers.push(input.clone());

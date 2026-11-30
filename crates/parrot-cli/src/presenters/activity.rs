@@ -1183,8 +1183,11 @@ impl RawActivityView {
                 self.append_reasoning(owner, ReasoningEntry::Encrypted, &mut commits);
             }
             Some(Payload::InputAdmitted(input))
-                if input.delivery == wire::Delivery::DELIVERY_STEER.into()
-                    && input.source == wire::InputSource::INPUT_SOURCE_MONITOR.into() =>
+                if matches!(
+                    input.delivery.enum_value(),
+                    Ok(wire::Delivery::DELIVERY_STEER
+                        | wire::Delivery::DELIVERY_STEER_NON_INTERRUPTING)
+                ) && input.source == wire::InputSource::INPUT_SOURCE_MONITOR.into() =>
             {
                 self.commit_item(
                     &mut commits,

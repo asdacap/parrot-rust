@@ -225,6 +225,18 @@ impl DrainBackend for FakeBackend {
         })
     }
 
+    fn has_pending_interrupting_inputs(&self) -> BoxFuture<'_, Result<bool, LifecycleError>> {
+        Box::pin(async move {
+            self.has_pending_inputs().await?;
+            Ok(self
+                .pending
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|input| input.delivery != Delivery::DELIVERY_STEER_NON_INTERRUPTING))
+        })
+    }
+
     fn cancel_pending_input(&self, input_id: String) -> BoxFuture<'_, Result<(), LifecycleError>> {
         Box::pin(async move {
             self.pending
@@ -710,6 +722,120 @@ async fn owned_prompt_steers_into_incoming_wait_and_duplicate_wait_is_rejected()
     bounded(execution.join()).await.unwrap();
     bounded(drain.join()).await.unwrap();
     assert_eq!(*backend.promoted.lock().unwrap(), ["steered"]);
+    bounded(session.close()).await.unwrap();
+}
+
+#[tokio::test]
+async fn non_interrupting_steers_do_not_release_incoming_waits_around_registration() {
+    for (before_registration, during_lookup) in [(true, false), (false, true), (false, false)] {
+        let (backend, session, _) = fixture();
+        let pass = PassControl::blocked(true, Execution::succeeded("done"));
+        backend.plan(pass.clone());
+        let drain = session.wake(None).1;
+        bounded(pass.entered.wait()).await;
+        if before_registration {
+            bounded(session.send(
+                parts("quiet"),
+                "quiet".into(),
+                Delivery::DELIVERY_STEER_NON_INTERRUPTING,
+                IncomingActivity::default(),
+                caller(),
+            ))
+            .await
+            .unwrap();
+        }
+        let lookup = Arc::new(PendingControl::default());
+        *backend.pending_control.lock().unwrap() = Some(lookup.clone());
+        let token = caller();
+        let mut incoming =
+            Box::pin(session.wait_for_incoming_input(Duration::from_secs(60), token.as_ref()));
+        poll_pending(incoming.as_mut()).await;
+        bounded(lookup.entered.wait()).await;
+        if during_lookup {
+            bounded(session.send(
+                parts("quiet"),
+                "quiet".into(),
+                Delivery::DELIVERY_STEER_NON_INTERRUPTING,
+                IncomingActivity::default(),
+                caller(),
+            ))
+            .await
+            .unwrap();
+        }
+        lookup.release.release();
+        bounded(lookup.exited.wait()).await;
+        if !before_registration && !during_lookup {
+            bounded(session.send(
+                parts("quiet"),
+                "quiet".into(),
+                Delivery::DELIVERY_STEER_NON_INTERRUPTING,
+                IncomingActivity::default(),
+                caller(),
+            ))
+            .await
+            .unwrap();
+        }
+        poll_pending(incoming.as_mut()).await;
+        assert!(backend.has_pending_inputs().await.unwrap());
+        assert!(!backend.has_pending_interrupting_inputs().await.unwrap());
+        bounded(session.send(
+            parts("ordinary"),
+            "ordinary".into(),
+            Delivery::DELIVERY_STEER,
+            IncomingActivity::default(),
+            caller(),
+        ))
+        .await
+        .unwrap();
+        assert!(bounded(incoming).await.unwrap().is_some());
+        pass.release.release();
+        bounded(drain.join()).await.unwrap();
+        assert_eq!(*backend.promoted.lock().unwrap(), ["quiet", "ordinary"]);
+        bounded(session.close()).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn non_interrupting_pending_input_preserves_timeout_cancellation_and_wait_cleanup() {
+    let (backend, session, _) = fixture();
+    let pass = PassControl::blocked(true, Execution::succeeded("done"));
+    backend.plan(pass.clone());
+    let drain = session.wake(None).1;
+    bounded(pass.entered.wait()).await;
+    bounded(session.send(
+        parts("quiet"),
+        "quiet".into(),
+        Delivery::DELIVERY_STEER_NON_INTERRUPTING,
+        IncomingActivity::default(),
+        caller(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        bounded(session.wait_for_incoming_input(Duration::ZERO, caller().as_ref()))
+            .await
+            .unwrap(),
+        None
+    );
+    let token = caller();
+    let mut incoming =
+        Box::pin(session.wait_for_incoming_input(Duration::from_secs(60), token.as_ref()));
+    poll_pending(incoming.as_mut()).await;
+    drop(incoming);
+    let mut incoming =
+        Box::pin(session.wait_for_incoming_input(Duration::from_secs(60), token.as_ref()));
+    poll_pending(incoming.as_mut()).await;
+    token.cancel();
+    assert!(bounded(incoming).await.unwrap_err().is_cancelled());
+    assert_eq!(
+        bounded(session.wait_for_incoming_input(Duration::ZERO, caller().as_ref()))
+            .await
+            .unwrap(),
+        None
+    );
+    pass.release.release();
+    bounded(drain.join()).await.unwrap();
+    assert_eq!(*backend.promoted.lock().unwrap(), ["quiet"]);
     bounded(session.close()).await.unwrap();
 }
 

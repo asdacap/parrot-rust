@@ -417,7 +417,10 @@ impl<R: DialogInput + 'static> BasicCli<R> {
                     error: &mut error,
                 },
                 session,
-                prompt,
+                &JsonlPrompt {
+                    text: prompt.into(),
+                    non_interrupting: false,
+                },
                 &busy,
                 application.as_ref(),
             )
@@ -432,8 +435,8 @@ impl<R: DialogInput + 'static> BasicCli<R> {
                 if line.is_empty() {
                     continue;
                 }
-                let text = match jsonl_text(&line) {
-                    Ok(text) => text,
+                let prompt = match JsonlPrompt::parse(&line) {
+                    Ok(prompt) => prompt,
                     Err(reason) => {
                         writeln!(error, "parrot: {reason}")?;
                         stream.close();
@@ -441,7 +444,7 @@ impl<R: DialogInput + 'static> BasicCli<R> {
                     }
                 };
                 line.clear();
-                if !text.is_empty()
+                if !prompt.text.is_empty()
                     && !admit_prompt(
                         &mut JsonlAdmission {
                             client: &client,
@@ -450,7 +453,7 @@ impl<R: DialogInput + 'static> BasicCli<R> {
                             error: &mut error,
                         },
                         session,
-                        &text,
+                        &prompt,
                         &busy,
                         application.as_ref(),
                     )
@@ -813,13 +816,21 @@ impl<R: DialogInput + 'static> BasicCli<R> {
     }
 }
 
-/// The single command field of one JSONL input line.
-fn jsonl_text(line: &[u8]) -> Result<String, String> {
-    let value: serde_json::Value =
-        serde_json::from_slice(line).map_err(|error| format!("invalid jsonl input: {error}"))?;
-    match value.get("text").and_then(|text| text.as_str()) {
-        Some(text) => Ok(text.trim().to_owned()),
-        None => Err("invalid jsonl input: expected a \"text\" string".to_owned()),
+#[derive(serde::Deserialize)]
+struct JsonlPrompt {
+    text: String,
+    #[serde(default)]
+    non_interrupting: bool,
+}
+impl JsonlPrompt {
+    fn parse(line: &[u8]) -> Result<Self, String> {
+        if !line.trim_ascii_start().starts_with(b"{") {
+            return Err("invalid jsonl input: expected an object".into());
+        }
+        let mut prompt: Self = serde_json::from_slice(line)
+            .map_err(|error| format!("invalid jsonl input: {error}"))?;
+        prompt.text = prompt.text.trim().to_owned();
+        Ok(prompt)
     }
 }
 
@@ -837,22 +848,22 @@ struct JsonlAdmission<'a> {
 async fn admit_prompt(
     admission: &mut JsonlAdmission<'_>,
     session: &wire::UserSession,
-    text: &str,
+    prompt: &JsonlPrompt,
     busy: &AtomicBool,
     cancellation: &dyn Cancellation,
 ) -> Result<bool, ChatLoopFailure> {
-    writeln!(*admission.output, "{text}")?;
-    let delivery = if busy.load(Ordering::Acquire) {
-        wire::Delivery::DELIVERY_STEER
-    } else {
-        wire::Delivery::DELIVERY_QUEUE
+    writeln!(*admission.output, "{}", prompt.text)?;
+    let delivery = match (busy.load(Ordering::Acquire), prompt.non_interrupting) {
+        (true, true) => wire::Delivery::DELIVERY_STEER_NON_INTERRUPTING,
+        (true, false) => wire::Delivery::DELIVERY_STEER,
+        (false, _) => wire::Delivery::DELIVERY_QUEUE,
     };
     busy.store(true, Ordering::Release);
     let Some(message) = (admission.prepare)(
         admission.client.clone(),
         &session.id,
         &session.mode,
-        text,
+        &prompt.text,
         delivery,
         &mut *admission.error,
         cancellation,
@@ -2111,14 +2122,69 @@ mod tests {
             reply_permission(ReplyPermissionRequest) -> ReplyPermissionResponse,
         }
 
+        #[test]
+        fn jsonl_input_rejects_non_boolean_interruption_flags() {
+            for line in [
+                br#"{"text":"steer","non_interrupting":"true"}"#.as_slice(),
+                br#"{"text":"steer","non_interrupting":null}"#.as_slice(),
+                br#"{"text":"steer","non_interrupting":1}"#.as_slice(),
+            ] {
+                assert!(JsonlPrompt::parse(line).is_err());
+            }
+        }
+
+        #[test]
+        fn jsonl_input_rejects_non_object_commands() {
+            for line in [
+                br#"["steer",true]"#.as_slice(),
+                br#""steer""#.as_slice(),
+                b"null",
+            ] {
+                assert!(JsonlPrompt::parse(line).is_err());
+            }
+        }
+
         #[tokio::test]
         async fn jsonl_input_steers_running_turn_and_queues_when_idle() {
+            for (line, delivery) in [
+                (
+                    br#"{"text":"steer"}"#.as_slice(),
+                    wire::Delivery::DELIVERY_STEER,
+                ),
+                (
+                    br#"{"text":"steer","non_interrupting":false}"#.as_slice(),
+                    wire::Delivery::DELIVERY_STEER,
+                ),
+                (
+                    br#"{"text":"steer","non_interrupting":true}"#.as_slice(),
+                    wire::Delivery::DELIVERY_STEER_NON_INTERRUPTING,
+                ),
+                (
+                    br#" {"text":" steer ","non_interrupting":true,"ignored":42}"#.as_slice(),
+                    wire::Delivery::DELIVERY_STEER_NON_INTERRUPTING,
+                ),
+            ] {
+                assert_jsonl_delivery(line, delivery, EXIT_SUCCESS).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn jsonl_input_exits_without_admitting_malformed_flag() {
+            assert_jsonl_delivery(
+                br#"{"text":"steer","non_interrupting":"true"}"#,
+                wire::Delivery::DELIVERY_UNSPECIFIED,
+                EXIT_FAILURE,
+            )
+            .await;
+        }
+
+        async fn assert_jsonl_delivery(line: &[u8], delivery: wire::Delivery, expected_exit: i32) {
             use parrot_foundation::{
                 credentials::{CredentialPresets, CredentialStore},
                 oauth::{OpenAiOAuthClient, OpenAiOAuthOptions, SystemBrowserOpener},
             };
 
-            let root = PathBuf::from("/tmp").join(format!(
+            let root = std::env::temp_dir().join(format!(
                 "t65-jsonl-input-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
@@ -2189,6 +2255,10 @@ mod tests {
                 bytes: Mutex::new(Vec::new()),
                 changed: tokio::sync::watch::channel(0).0,
             });
+            let error = Arc::new(PlanOutput {
+                bytes: Mutex::new(Vec::new()),
+                changed: tokio::sync::watch::channel(0).0,
+            });
             let initial = wire::UserSession {
                 id: SESSION.into(),
                 loaded: true,
@@ -2209,17 +2279,30 @@ mod tests {
                 },
                 ChannelInput(input_receiver, None),
                 Box::new(PlanWriter(output.clone())),
-                Box::new(Vec::<u8>::new()),
+                Box::new(PlanWriter(error.clone())),
                 "jsonl-input-test".into(),
                 text_prompt(),
                 log.to_string_lossy().into_owned(),
                 true,
             );
-            let running = basic.run_jsonl(&initial, "first", application.clone());
+            let prompt = if expected_exit == EXIT_SUCCESS {
+                "first"
+            } else {
+                ""
+            };
+            let running = basic.run_jsonl(&initial, prompt, application.clone());
             tokio::pin!(running);
             let scenario: Result<(), String> = {
                 let driving = async {
                     state.listening.cancelled().await;
+                    if expected_exit == EXIT_FAILURE {
+                        for byte in line {
+                            input.send(*byte).unwrap();
+                        }
+                        input.send(b'\n').unwrap();
+                        drop(input);
+                        return;
+                    }
                     loop {
                         if state.messages.lock().unwrap().len() == 1 {
                             break;
@@ -2228,13 +2311,13 @@ mod tests {
                     }
                     let first = state.messages.lock().unwrap()[0].clone();
                     assert_eq!(first.delivery, wire::Delivery::DELIVERY_QUEUE.into());
-                    for byte in br#"{"text": "steer"}"# {
+                    for byte in line {
                         input.send(*byte).unwrap();
                     }
                     input.send(b'\n').unwrap();
                     state.steer_received.cancelled().await;
                     let second = state.messages.lock().unwrap()[1].clone();
-                    assert_eq!(second.delivery, wire::Delivery::DELIVERY_STEER.into());
+                    assert_eq!(second.delivery, delivery.into());
                     state.release_first_turn.cancel();
                     output
                         .wait_for(|bytes| {
@@ -2243,7 +2326,7 @@ mod tests {
                                 .any(|part| part == b"TURN-ONE-DONE")
                         })
                         .await;
-                    for byte in br#"{"text": "next"}"# {
+                    for byte in br#"{"text":"next","non_interrupting":true}"# {
                         input.send(*byte).unwrap();
                     }
                     input.send(b'\n').unwrap();
@@ -2274,10 +2357,19 @@ mod tests {
             };
             owner.close();
             server.close().await.unwrap();
-            assert_eq!(exit, EXIT_SUCCESS);
-            let logged = std::fs::read_to_string(&log).unwrap();
-            assert_eq!(logged.matches("turn_started").count(), 2);
-            assert_eq!(logged.matches("mode_turn_completed").count(), 2);
+            assert_eq!(exit, expected_exit);
+            if expected_exit == EXIT_FAILURE {
+                assert!(state.messages.lock().unwrap().is_empty());
+                assert!(
+                    String::from_utf8(error.bytes.lock().unwrap().clone())
+                        .unwrap()
+                        .contains("invalid jsonl input")
+                );
+            } else {
+                let logged = std::fs::read_to_string(&log).unwrap();
+                assert_eq!(logged.matches("turn_started").count(), 2);
+                assert_eq!(logged.matches("mode_turn_completed").count(), 2);
+            }
         }
 
         #[tokio::test]
