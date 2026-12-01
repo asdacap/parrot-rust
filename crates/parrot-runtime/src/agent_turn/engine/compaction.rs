@@ -12,6 +12,7 @@ pub(super) struct RuntimeCompactionEffects<'a> {
     pub(super) query: crate::active_work::status::StatusQuery,
     pub(super) profile_prompt: String,
     pub(super) events: ContextEmitter<'a>,
+    pub(super) usage: &'a SessionUsageRecorder,
 }
 
 impl CompactionEffects for RuntimeCompactionEffects<'_> {
@@ -77,6 +78,19 @@ impl CompactionEffects for RuntimeCompactionEffects<'_> {
         cancellation: &'a dyn Cancellation,
     ) -> BoxFuture<'a, Result<(), parrot_core::Error>> {
         core_loop::adapt_operation(async move {
+            if let CompactionEvent::RequestCompleted(completed) = &event {
+                let selected = &self.selection.canonical_model;
+                return self
+                    .usage
+                    .record_request(
+                        selected,
+                        selected.reasoning().as_ref(),
+                        completed,
+                        protocol::RequestPurpose::REQUEST_PURPOSE_COMPACTION,
+                    )
+                    .await
+                    .map_err(Into::into);
+            }
             self.state
                 .lock()
                 .await

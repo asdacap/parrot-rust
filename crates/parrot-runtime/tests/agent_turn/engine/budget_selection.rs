@@ -588,7 +588,7 @@ async fn actual_reported_usage_triggers_compaction_before_consuming_reserved_out
         .iter()
         .filter(|event| event.has_request_usage_recorded())
         .collect();
-    assert_eq!(usage.len(), 2);
+    assert_eq!(usage.len(), 3);
     assert_eq!(usage[0].request_usage_recorded().input_tokens, 147_776);
     assert_eq!(
         events
@@ -675,9 +675,9 @@ async fn intermediate_usage_calibrates_later_requests_even_when_the_stream_fails
         assert_eq!(
             usage,
             if stream_fails {
-                vec![147_776, 17]
+                vec![147_776, 17, 17]
             } else {
-                vec![147_776, 0, 17]
+                vec![147_776, 0, 17, 17]
             }
         );
         assert_eq!(

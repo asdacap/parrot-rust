@@ -345,6 +345,7 @@ impl CompactionEffects for Effects {
                 }
                 CompactionEvent::Saving => "saving",
                 CompactionEvent::Retry(_) => "retry",
+                CompactionEvent::RequestCompleted(_) => return Ok(()),
                 CompactionEvent::Finished => "finished",
                 CompactionEvent::Failed(_) => "failed",
             };

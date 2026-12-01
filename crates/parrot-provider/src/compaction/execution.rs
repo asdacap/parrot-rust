@@ -30,6 +30,10 @@ impl Execution<'_> {
                 .map_err(provider_error)?
             {
                 summary.observe(&event)?;
+                if let Event::Completed(completion) = event.base_event() {
+                    let completed = CompactionEvent::RequestCompleted(completion.clone());
+                    self.effects.publish(completed, self.cancellation).await?;
+                }
                 if matches!(event.base_event(), Event::Retry { .. }) {
                     self.effects
                         .publish(CompactionEvent::Retry(event), self.cancellation)

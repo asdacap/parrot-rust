@@ -633,6 +633,12 @@ message ProviderRequestPhaseChangedEvent {
   uint32 attempt = 2;
 }
 
+// What a provider request was made for.
+enum RequestPurpose {
+  REQUEST_PURPOSE_TURN = 0;
+  REQUEST_PURPOSE_COMPACTION = 1;
+}
+
 // Durable facts, unlike the transient token-rate observation below.
 message RequestUsageRecorded {
   string request_id = 1;
@@ -648,6 +654,7 @@ message RequestUsageRecorded {
   int64 context_size = 11;
   int64 context_limit = 12;
   repeated string tool_call_ids = 13;
+  RequestPurpose purpose = 14;
 }
 
 message ToolExecutionStarted {
