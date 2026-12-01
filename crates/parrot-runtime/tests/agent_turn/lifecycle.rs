@@ -796,6 +796,77 @@ async fn non_interrupting_steers_do_not_release_incoming_waits_around_registrati
 }
 
 #[tokio::test]
+async fn process_completions_release_only_incoming_input_waits_and_user_steers_release_both() {
+    for completion_before_registration in [true, false] {
+        let (backend, session, _) = fixture();
+        let pass = PassControl::blocked(true, Execution::succeeded("done"));
+        backend.plan(pass.clone());
+        let drain = session.wake(None).1;
+        bounded(pass.entered.wait()).await;
+        let process = IncomingActivity {
+            source: InputSource::INPUT_SOURCE_PROCESS,
+            ..IncomingActivity::default()
+        };
+        let send_completion = || {
+            session.send(
+                parts("completed"),
+                "completed".into(),
+                Delivery::DELIVERY_STEER,
+                process.clone(),
+                caller(),
+            )
+        };
+        if completion_before_registration {
+            bounded(send_completion()).await.unwrap();
+        }
+        let token = caller();
+        let mut incoming = Box::pin(
+            session.wait_for_incoming_non_process_input(Duration::from_secs(60), token.as_ref()),
+        );
+        poll_pending(incoming.as_mut()).await;
+        if !completion_before_registration {
+            bounded(send_completion()).await.unwrap();
+        }
+        poll_pending(incoming.as_mut()).await;
+        assert!(backend.has_pending_interrupting_inputs().await.unwrap());
+        bounded(session.send(
+            parts("user"),
+            "user".into(),
+            Delivery::DELIVERY_STEER,
+            IncomingActivity::default(),
+            caller(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            bounded(incoming).await.unwrap(),
+            Some(IncomingActivity::default())
+        );
+        let mut incoming =
+            Box::pin(session.wait_for_incoming_input(Duration::from_secs(60), token.as_ref()));
+        assert!(bounded(incoming.as_mut()).await.unwrap().is_some());
+        drop(incoming);
+        let mut incoming =
+            Box::pin(session.wait_for_incoming_input(Duration::from_secs(60), token.as_ref()));
+        backend.pending.lock().unwrap().clear();
+        poll_pending(incoming.as_mut()).await;
+        bounded(session.send(
+            parts("later"),
+            "later".into(),
+            Delivery::DELIVERY_STEER,
+            process.clone(),
+            caller(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(bounded(incoming).await.unwrap(), Some(process.clone()));
+        pass.release.release();
+        bounded(drain.join()).await.unwrap();
+        bounded(session.close()).await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn non_interrupting_pending_input_preserves_timeout_cancellation_and_wait_cleanup() {
     let (backend, session, _) = fixture();
     let pass = PassControl::blocked(true, Execution::succeeded("done"));
