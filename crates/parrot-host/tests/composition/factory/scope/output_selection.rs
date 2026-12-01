@@ -454,6 +454,67 @@ async fn selected_process_output_survives_final_settlement_and_live_model_change
 }
 
 #[tokio::test]
+async fn parallel_exec_commands_each_wait_for_their_own_completion() {
+    let fixture = output_fixture(false, Arc::new(Decisions::default())).await;
+    let hosted = fixture.open().await.unwrap();
+    let marker = "output-selection-parallel";
+    let ids = ["parallel-1", "parallel-2"];
+    let mut completion = reply("");
+    for id in ids {
+        completion
+            .tool_calls
+            .push(parrot_provider::sessions::ToolCall {
+                id: id.into(),
+                name: "exec_command".into(),
+                arguments_json: json!({"command": format!("sleep 0.3; echo finished-{id}")})
+                    .to_string(),
+            });
+    }
+    script(&fixture, marker, completion, None);
+    script(&fixture, marker, reply("finished"), None);
+    hosted
+        .send(
+            vec![ConversationPart::text(marker)],
+            "input-parallel".into(),
+            parrot_domain::protocol::messages::parrot::Delivery::DELIVERY_STEER,
+            Arc::new(NeverCancelled),
+        )
+        .await
+        .unwrap();
+    let results = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let events = fixture.user().lease.events.replay().await.unwrap();
+            let results: Vec<String> = ids
+                .iter()
+                .filter_map(|id| {
+                    events
+                        .iter()
+                        .find(|event| {
+                            event.has_tool_finished() && event.tool_finished().tool_call_id == *id
+                        })
+                        .map(|event| event.tool_finished().result.as_ref().unwrap().clone())
+                })
+                .collect();
+            if results.len() == ids.len() {
+                return results;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    for (id, result) in ids.iter().zip(&results) {
+        assert!(
+            !result.contains("Process yielded"),
+            "{id} yielded: {result}"
+        );
+        assert!(result.contains(&format!("finished-{id}")), "{id}: {result}");
+    }
+    idle(&fixture).await;
+    hosted.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn disabled_or_failed_assessment_keeps_legacy_process_preview() {
     for enabled in [false, true] {
         let decisions = Arc::new(Decisions::default());

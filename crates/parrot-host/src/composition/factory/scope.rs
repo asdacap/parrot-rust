@@ -457,9 +457,9 @@ impl<S: RestrictableAccessSnapshot + 'static> ProcessResolver for ScopeLink<S> {
         })
     }
 }
-/// Watches the scoped agent session for steers during a process tool call.
-/// The configured yield timeout stays the fallback, so a failed lookup or
-/// watch is silent by contract and adds no error surface.
+/// Watches the scoped agent session for non-process steers during a process
+/// tool call. The configured yield timeout stays the fallback, so a failed
+/// lookup or watch never completes and adds no error surface.
 struct ScopedSteer<S: RestrictableAccessSnapshot + 'static> {
     link: Arc<ScopeLink<S>>,
 }
@@ -467,16 +467,18 @@ impl<S: RestrictableAccessSnapshot + 'static> SteerSignal for ScopedSteer<S> {
     fn wait<'c>(&self, cancellation: &'c dyn Cancellation) -> BoxFuture<'c, ()> {
         let link = Arc::clone(&self.link);
         Box::pin(async move {
-            let session = match link.session() {
-                Ok(session) => session,
-                Err(_) => return,
+            let Ok(session) = link.session() else {
+                return std::future::pending().await;
             };
-            let _ = session
-                .wait_for_incoming_input(
+            let steered = session
+                .wait_for_incoming_non_process_input(
                     std::time::Duration::from_millis(u32::MAX as u64 - 1),
                     cancellation,
                 )
                 .await;
+            if !matches!(steered, Ok(Some(_))) {
+                std::future::pending::<()>().await;
+            }
         })
     }
 }
