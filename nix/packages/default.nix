@@ -1,9 +1,11 @@
 {
   pkgs,
-  rust,
+  crane,
+  toolchainFor,
   root,
 }: let
   inherit (pkgs) lib;
+  rust = toolchainFor pkgs;
   unicodeLicense = "LICENSES/Unicode-3.0.txt";
   fuzzSources = [
     "tests/fuzz/Cargo.toml"
@@ -62,61 +64,73 @@
     '';
   };
 
-  build = buildPkgs: target:
-    (buildPkgs.makeRustPlatform {
-      cargo = rust;
-      rustc = rust;
-    }).buildRustPackage {
+  build = buildPkgs: target: let
+    craneLib = (crane.mkLib buildPkgs).overrideToolchain toolchainFor;
+    commonArgs = {
       pname = "parrot";
       version = "0.0.0-dev";
       src = source;
-      cargoLock.lockFile = root + "/Cargo.lock";
-      cargoBuildFlags = ["--locked" "-p" "parrot-cli" "--bin" "parrot"];
+      strictDeps = true;
+      cargoExtraArgs = "--offline --locked -p parrot-cli --bin parrot";
       CARGO_NET_OFFLINE = "true";
       CARGO_TARGET_DIR = "target";
-      # The cross hook defaults musl to dynamic CRT; change only the target flags,
-      # leaving host build scripts/proc macros dynamically linked for the builder.
+      CARGO_BUILD_TARGET = buildPkgs.stdenv.hostPlatform.rust.rustcTargetSpec;
+      # Keep host build scripts and proc macros dynamically linked for the builder.
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS = lib.optionalString (target == "x86_64-linux-musl") "-Ctarget-feature=+crt-static";
       doCheck = false;
       nativeBuildInputs = [pkgs.protobuf pkgs.nodejs pkgs.perl];
       PROTOC = "${pkgs.protobuf}/bin/protoc";
       CC = "${buildPkgs.stdenv.cc}/bin/${buildPkgs.stdenv.cc.targetPrefix or ""}cc";
-      preBuild = ''
-        mkdir -p web/dist
-        cp -R ${web}/dist/. web/dist/
-        cargo metadata --offline --locked --format-version 1 > package-metadata.json
-      '';
-      installPhase = ''
-        runHook preInstall
-        mkdir -p "$out/bin" "$out/share/parrot"
-        install -m755 "target/${buildPkgs.stdenv.hostPlatform.rust.rustcTargetSpec}/release/parrot" "$out/bin/parrot"
-        ${lib.optionalString buildPkgs.stdenv.hostPlatform.isLinux ''
-          "$CC" -std=c11 -O2 -Wall -Wextra -Werror ${lib.optionalString (target == "x86_64-linux-musl") "-static"} \
-            crates/parrot-tools-process/native/parrot-pty-attach.c -o "$out/bin/parrot-pty-attach"
-        ''}
-        cp -R assets/config assets/skills proto "$out/share/parrot/"
-        mkdir -p "$out/share/parrot/native" "$out/share/parrot/web"
-        cp crates/parrot-tools-process/native/parrot-pty-attach.c "$out/share/parrot/native/"
-        cp -R ${web}/dist/. "$out/share/parrot/web/"
-        mkdir -p "$out/share/parrot/licenses"
-        cp -R ${web}/licenses "$out/share/parrot/licenses/web"
-        mkdir -p "$out/share/parrot/licenses/rust"
-        cp -RL ${rust}/share/doc/rust/{COPYRIGHT.html,COPYRIGHT-library.html,licenses} "$out/share/parrot/licenses/rust/"
-        cp ${unicodeLicense} "$out/share/parrot/licenses/UNICODE-LICENSE.txt"
-        cp THIRD_PARTY_NOTICES.md "$out/share/parrot/THIRD_PARTY_NOTICES.md"
-        cp packaging/README.md "$out/share/parrot/PACKAGING.md"
-        printf '%s\n' '${target}' > "$out/share/parrot/target"
-        node packaging/collect-notices.mjs package-metadata.json "$out/share/parrot/licenses/cargo"
-        (cd "$out/share/parrot"; find config skills proto native web -type f -print0 \
-          | sort -z | xargs -0 sha256sum) > "$out/share/parrot/resources.sha256"
-        runHook postInstall
-      '';
-      meta = {
-        description = "Native Parrot CLI with local agent, serve and web support";
-        mainProgram = "parrot";
-        platforms = [buildPkgs.stdenv.hostPlatform.system];
-      };
     };
+    cargoArtifacts = craneLib.buildDepsOnly (commonArgs
+      // {
+        # Registry dependencies need the real APIs of these local patches.
+        extraDummyScript = ''
+          rm -rf "$out/vendor"
+          cp -R ${lib.cleanSource (root + "/vendor")} "$out/vendor"
+        '';
+      });
+  in
+    craneLib.buildPackage (commonArgs
+      // {
+        inherit cargoArtifacts;
+        preBuild = ''
+          mkdir -p web/dist
+          cp -R ${web}/dist/. web/dist/
+          cargo metadata --offline --locked --format-version 1 > package-metadata.json
+        '';
+        installPhase = ''
+          runHook preInstall
+          mkdir -p "$out/bin" "$out/share/parrot"
+          install -m755 "target/${buildPkgs.stdenv.hostPlatform.rust.rustcTargetSpec}/release/parrot" "$out/bin/parrot"
+          ${lib.optionalString buildPkgs.stdenv.hostPlatform.isLinux ''
+            "$CC" -std=c11 -O2 -Wall -Wextra -Werror ${lib.optionalString (target == "x86_64-linux-musl") "-static"} \
+              crates/parrot-tools-process/native/parrot-pty-attach.c -o "$out/bin/parrot-pty-attach"
+          ''}
+          cp -R assets/config assets/skills proto "$out/share/parrot/"
+          mkdir -p "$out/share/parrot/native" "$out/share/parrot/web"
+          cp crates/parrot-tools-process/native/parrot-pty-attach.c "$out/share/parrot/native/"
+          cp -R ${web}/dist/. "$out/share/parrot/web/"
+          mkdir -p "$out/share/parrot/licenses"
+          cp -R ${web}/licenses "$out/share/parrot/licenses/web"
+          mkdir -p "$out/share/parrot/licenses/rust"
+          cp -RL ${rust}/share/doc/rust/{COPYRIGHT.html,COPYRIGHT-library.html,licenses} "$out/share/parrot/licenses/rust/"
+          cp ${unicodeLicense} "$out/share/parrot/licenses/UNICODE-LICENSE.txt"
+          cp THIRD_PARTY_NOTICES.md "$out/share/parrot/THIRD_PARTY_NOTICES.md"
+          cp packaging/README.md "$out/share/parrot/PACKAGING.md"
+          printf '%s\n' '${target}' > "$out/share/parrot/target"
+          node packaging/collect-notices.mjs package-metadata.json "$out/share/parrot/licenses/cargo"
+          (cd "$out/share/parrot"; find config skills proto native web -type f -print0 \
+            | sort -z | xargs -0 sha256sum) > "$out/share/parrot/resources.sha256"
+          chmod -R u+w "$out"
+          runHook postInstall
+        '';
+        meta = {
+          description = "Native Parrot CLI with local agent, serve and web support";
+          mainProgram = "parrot";
+          platforms = [buildPkgs.stdenv.hostPlatform.system];
+        };
+      });
 in
   if pkgs.stdenv.hostPlatform.isLinux
   then {

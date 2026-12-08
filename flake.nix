@@ -4,12 +4,14 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     rust-overlay.url = "github:oxalica/rust-overlay";
+    crane.url = "github:ipetkov/crane";
   };
 
   outputs = {
     self,
     nixpkgs,
     rust-overlay,
+    crane,
   }: let
     systems = [
       "aarch64-darwin"
@@ -31,8 +33,7 @@
       pkgs = pkgsFor system;
     in
       import ./nix/packages {
-        inherit pkgs;
-        rust = toolchainFor pkgs;
+        inherit pkgs crane toolchainFor;
         root = self;
       });
 
