@@ -70,7 +70,10 @@
       pname = "parrot";
       version = "0.0.0-dev";
       src = source;
-      cargoLock.lockFile = root + "/Cargo.lock";
+      cargoLock = {
+        lockFile = root + "/Cargo.lock";
+        outputHashes."protobuf-3.7.2" = "sha256-02+aHxYDAvgjimDfFiV9FvsYwYIiyEi86fcx91VTzWY=";
+      };
       cargoBuildFlags = ["--locked" "-p" "parrot-cli" "--bin" "parrot"];
       CARGO_NET_OFFLINE = "true";
       CARGO_TARGET_DIR = "target";

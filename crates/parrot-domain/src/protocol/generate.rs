@@ -32,7 +32,7 @@ fn schema_path(proto_dir: &Path, name: &str) -> PathBuf {
 /// Generate A001.2 messages, all source RPC bindings, and descriptor evidence.
 ///
 /// The containing crate build script must declare the exact approved A001.2
-/// `protobuf`/`protobuf-codegen` path patches and pinned Tonic dependencies.
+/// `protobuf`/`protobuf-codegen` Git patches and pinned Tonic dependencies.
 pub fn generate() {
     let manifest_dir =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR"));

@@ -18,15 +18,13 @@ members = [
     "tests/fuzz",
 ]
 default-members = ["crates/parrot-cli"]
-exclude = [
-    "tests/environment",
-    "vendor/rust-protobuf-a001/protobuf",
-    "vendor/rust-protobuf-a001/protobuf-codegen",
-]
+exclude = ["tests/environment"]
 
 [patch.crates-io]
-protobuf = { path = "vendor/rust-protobuf-a001/protobuf" }
-protobuf-codegen = { path = "vendor/rust-protobuf-a001/protobuf-codegen" }
+protobuf = { git = "https://github.com/asdacap/rust-protobuf.git", rev = "128fa288fcb638281e06aa47022e6b7d7c6ace96" }
+protobuf-codegen = { git = "https://github.com/asdacap/rust-protobuf.git", rev = "128fa288fcb638281e06aa47022e6b7d7c6ace96" }
+protobuf-parse = { git = "https://github.com/asdacap/rust-protobuf.git", rev = "128fa288fcb638281e06aa47022e6b7d7c6ace96" }
+protobuf-support = { git = "https://github.com/asdacap/rust-protobuf.git", rev = "128fa288fcb638281e06aa47022e6b7d7c6ace96" }
 tonic = { path = "vendor/tonic-0.12.3" }
 
 [workspace.dependencies]
