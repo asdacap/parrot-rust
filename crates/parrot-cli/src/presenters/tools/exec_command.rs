@@ -159,10 +159,10 @@ impl Arguments {
     fn parse(json: &str) -> PresenterResult<Self> {
         let value: Value = serde_json::from_str(json)?;
         let command = value
-            .get("command")
+            .get("cmd")
             .and_then(Value::as_str)
-            .or_else(|| value.get("cmd").and_then(Value::as_str))
-            .ok_or_else(|| PresenterError("exec_command requires a string command.".into()))?;
+            .or_else(|| value.get("command").and_then(Value::as_str))
+            .ok_or_else(|| PresenterError("exec_command requires a string cmd.".into()))?;
         Ok(Self {
             command: command.into(),
             name: value.get("name").and_then(Value::as_str).map(str::to_owned),

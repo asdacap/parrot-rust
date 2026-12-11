@@ -2091,9 +2091,9 @@ fn read_process_arguments(json: &str) -> (String, String) {
         return (String::new(), String::new());
     };
     let command = root
-        .get("command")
+        .get("cmd")
         .and_then(|value| value.as_str())
-        .or_else(|| root.get("cmd").and_then(|value| value.as_str()))
+        .or_else(|| root.get("command").and_then(|value| value.as_str()))
         .unwrap_or_default()
         .to_owned();
     let description = root

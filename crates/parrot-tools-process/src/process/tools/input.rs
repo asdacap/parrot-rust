@@ -45,7 +45,7 @@ impl ExecInput {
         let mut run_async = false;
         let mut timeout_ms = None;
         let mut tty = false;
-        for (property, value) in object(json, "command")?.0 {
+        for (property, value) in object(json, "cmd")?.0 {
             match property.as_str() {
                 "command" => command = optional_string(&value, &property)?,
                 "cmd" => cmd = optional_string(&value, &property)?,
@@ -64,7 +64,7 @@ impl ExecInput {
                 _ => return Err(unknown(&property)),
             }
         }
-        let command = command.or(cmd).ok_or_else(|| required("command"))?;
+        let command = cmd.or(command).ok_or_else(|| required("cmd"))?;
         validate_environment(&environment)?;
         Ok(Self {
             command,

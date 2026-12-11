@@ -426,11 +426,9 @@ tools:
     parameters:
       type: object
       properties:
-        command:
-          type: string
-          description: The shell command to run
         cmd:
           type: string
+          description: The shell command to run
         env:
           type: object
           additionalProperties:
@@ -456,7 +454,7 @@ tools:
           default: false
           description: Run the command in a pseudo-terminal so its standard input can accept later write_stdin calls
       required:
-      - command
+      - cmd
       additionalProperties: false
   glob:
     description: Find paths beneath an optional root with deterministic glob matching, including **. Relative roots resolve

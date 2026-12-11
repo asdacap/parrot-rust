@@ -296,6 +296,26 @@ fn read_only_prefix_token_boundaries_and_failure_diagnostics() {
     }
 }
 #[test]
+fn cmd_takes_precedence_over_command_in_presented_output() {
+    let presenter = ExecCommandToolPresenter::default();
+    for arguments in [
+        r#"{"cmd":"status","command":"ignored"}"#,
+        r#"{"command":"ignored","cmd":"status"}"#,
+        r#"{"cmd":null,"command":"status"}"#,
+    ] {
+        let item = presenter
+            .present_terminal(
+                &ToolCallPresentation::new("exec_command", arguments),
+                &terminal(""),
+            )
+            .unwrap()
+            .unwrap();
+        let text = rows(&item, false).join("\n");
+        assert!(text.contains("status"), "{text}");
+        assert!(!text.contains("ignored"), "{text}");
+    }
+}
+#[test]
 fn aliases_invalid_arguments_and_tail_bound() {
     let presenter = ExecCommandToolPresenter::default();
     assert!(

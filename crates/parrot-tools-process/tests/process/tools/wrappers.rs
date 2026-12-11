@@ -1072,12 +1072,12 @@ async fn invalid_wrapper_arguments_have_source_exact_errors_and_never_launch() {
         (
             ProcessToolKind::ExecCommand,
             "{}",
-            "error: Tool arguments require a string 'command'.",
+            "error: Tool arguments require a string 'cmd'.",
         ),
         (
             ProcessToolKind::ExecCommand,
             "[]",
-            "error: Tool arguments require a string 'command'.",
+            "error: Tool arguments require a string 'cmd'.",
         ),
         (
             ProcessToolKind::ExecCommand,
@@ -2367,7 +2367,7 @@ async fn invocation_error_templates_format_parser_errors() {
         .unwrap();
     assert_eq!(
         result.text,
-        "custom-error<Tool arguments require a string 'command'.>"
+        "custom-error<Tool arguments require a string 'cmd'.>"
     );
     assert!(fixture.launcher.records.lock().unwrap().is_empty());
     fixture.finish().await;

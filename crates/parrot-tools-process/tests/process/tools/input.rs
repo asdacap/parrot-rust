@@ -22,18 +22,22 @@ fn exec_defaults_and_nullable_optional_fields() {
 }
 
 #[test]
-fn exec_alias_falls_back_only_for_missing_or_null_command() {
-    for json in [r#"{"cmd":"alias"}"#, r#"{"command":null,"cmd":"alias"}"#] {
+fn exec_alias_falls_back_only_for_missing_or_null_cmd() {
+    for json in [
+        r#"{"command":"alias"}"#,
+        r#"{"cmd":null,"command":"alias"}"#,
+    ] {
         assert_eq!(ExecInput::parse(json).unwrap().command, "alias");
     }
     for json in [
-        r#"{"command":"primary","cmd":"alias"}"#,
-        r#"{"cmd":"alias","command":"primary"}"#,
+        r#"{"cmd":"primary"}"#,
+        r#"{"cmd":"primary","command":"alias"}"#,
+        r#"{"command":"alias","cmd":"primary"}"#,
     ] {
         assert_eq!(ExecInput::parse(json).unwrap().command, "primary");
     }
     assert_eq!(
-        ExecInput::parse(r#"{"command":"","cmd":"alias"}"#)
+        ExecInput::parse(r#"{"cmd":"","command":"alias"}"#)
             .unwrap()
             .command,
         ""
@@ -55,7 +59,7 @@ fn missing_required_strings_have_source_messages() {
     ] {
         assert_eq!(
             error(ExecInput::parse(json)),
-            "Tool arguments require a string 'command'."
+            "Tool arguments require a string 'cmd'."
         );
     }
     for json in ["{}", r#"{"command":null}"#, "null", "[]"] {
