@@ -444,6 +444,7 @@ struct DrainSlot {
 struct IncomingWait {
     id: u64,
     completion: Arc<Completion<IncomingActivity>>,
+    includes_process: bool,
 }
 struct State<B: DrainBackend> {
     disposing: bool,
@@ -688,6 +689,7 @@ impl<B: DrainBackend> AgentSession<B> {
         }
         if let Some(activity) = activity
             && let Some(wait) = &state.incoming
+            && (wait.includes_process || activity.source != InputSource::INPUT_SOURCE_PROCESS)
         {
             wait.completion.finish(activity);
         }
@@ -1408,6 +1410,25 @@ impl<B: DrainBackend> AgentSession<B> {
         duration: Duration,
         caller: &dyn Cancellation,
     ) -> Result<Option<IncomingActivity>, LifecycleError> {
+        self.wait_for_activity(duration, caller, true).await
+    }
+
+    /// Waits only for non-process input that arrives after registration, so a
+    /// process completion never cuts short another process tool's wait.
+    pub async fn wait_for_incoming_non_process_input(
+        &self,
+        duration: Duration,
+        caller: &dyn Cancellation,
+    ) -> Result<Option<IncomingActivity>, LifecycleError> {
+        self.wait_for_activity(duration, caller, false).await
+    }
+
+    async fn wait_for_activity(
+        &self,
+        duration: Duration,
+        caller: &dyn Cancellation,
+        includes_process: bool,
+    ) -> Result<Option<IncomingActivity>, LifecycleError> {
         if caller.is_cancelled() {
             return Err(canceled());
         }
@@ -1426,14 +1447,19 @@ impl<B: DrainBackend> AgentSession<B> {
             state.incoming = Some(IncomingWait {
                 id,
                 completion: completion.clone(),
+                includes_process,
             });
-            // The durable look is owned too: dropping a reader cannot leave a
-            // borrowed storage operation racing backend.close.
-            let backend = self.inner.backend.clone();
-            let done = pending.clone();
-            spawn_tracked(&mut state, async move {
-                done.finish(backend.has_pending_interrupting_inputs().await);
-            });
+            if includes_process {
+                // The durable look is owned too: dropping a reader cannot leave a
+                // borrowed storage operation racing backend.close.
+                let backend = self.inner.backend.clone();
+                let done = pending.clone();
+                spawn_tracked(&mut state, async move {
+                    done.finish(backend.has_pending_interrupting_inputs().await);
+                });
+            } else {
+                pending.finish(Ok(false));
+            }
             id
         };
         let _registration = IncomingRegistration {

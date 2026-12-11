@@ -1,7 +1,7 @@
 use crate::event_broker::EventBroker;
 use parrot_domain::{
     protocol::messages::parrot::{
-        Event, RequestUsageRecorded, SessionUsageSnapshot, ToolExecutionStarted,
+        Event, RequestPurpose, RequestUsageRecorded, SessionUsageSnapshot, ToolExecutionStarted,
     },
     values::{
         accounting::{
@@ -98,9 +98,10 @@ impl SessionUsageRecorder {
         selected: &ProviderModel,
         reasoning: Option<&Reasoning>,
         completed: &Completion,
+        purpose: RequestPurpose,
     ) -> Result<(), EventError> {
         let model = &selected.model;
-        let increment = AgentUsageIncrement::from_completion(
+        let mut increment = AgentUsageIncrement::from_completion(
             AgentUsageKey::from_request(
                 selected.provider.id(),
                 &model.id,
@@ -122,6 +123,10 @@ impl SessionUsageRecorder {
                 context_window: i64::from(model.context_window),
             },
         );
+        if purpose == RequestPurpose::REQUEST_PURPOSE_COMPACTION {
+            increment.context_size = None;
+            increment.context_limit = None;
+        }
         let request = RequestUsageRecorded {
             request_id: Identifier::event_id()?,
             parent_agent_session_id: self.parent_agent_session_id.clone(),
@@ -140,6 +145,7 @@ impl SessionUsageRecorder {
                 .iter()
                 .map(|call| call.id.clone())
                 .collect(),
+            purpose: purpose.into(),
             ..RequestUsageRecorded::new()
         };
         let mut fact = Event {

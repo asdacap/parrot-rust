@@ -4,8 +4,8 @@
 //! `{"id", "agent_session_id", "payload"}` where the payload is
 //! `{"type": "<proto oneof field name>", ...scalar variant fields}` using the
 //! proto field names. Proto enums serialize as their integer value, except the
-//! compaction trigger, which serializes as its name so readers can tell the
-//! origins apart. Unset optional fields are omitted. Repeated message fields,
+//! compaction trigger and a request's purpose, which serialize as their names so
+//! readers can tell the origins apart. Unset optional fields are omitted. Repeated message fields,
 //! nested message fields and bytes fields are omitted. The one-shot chat path
 //! and the JSONL input loop write the log.
 
@@ -277,6 +277,16 @@ fn payload_value(payload: &Payload) -> serde_json::Value {
                     ("context_size", Some(json!(usage.context_size))),
                     ("context_limit", Some(json!(usage.context_limit))),
                     ("tool_call_ids", Some(json!(usage.tool_call_ids))),
+                    (
+                        "purpose",
+                        match usage.purpose.enum_value() {
+                            Ok(wire::RequestPurpose::REQUEST_PURPOSE_TURN) => Some(json!("turn")),
+                            Ok(wire::RequestPurpose::REQUEST_PURPOSE_COMPACTION) => {
+                                Some(json!("compaction"))
+                            }
+                            Err(_) => None,
+                        },
+                    ),
                 ],
             ),
         ),
@@ -401,6 +411,11 @@ mod tests {
         assert_eq!(payload["input_tokens"], 10);
         assert_eq!(payload["input_cost"], 0.5);
         assert_eq!(payload["tool_call_ids"], serde_json::json!(["t1"]));
+        assert_eq!(payload["purpose"], "turn");
+        let mut compaction = usage_event();
+        compaction.mut_request_usage_recorded().purpose =
+            wire::RequestPurpose::REQUEST_PURPOSE_COMPACTION.into();
+        assert_eq!(event_line(&compaction)["payload"]["purpose"], "compaction");
     }
 
     #[test]

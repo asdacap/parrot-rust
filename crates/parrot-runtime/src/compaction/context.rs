@@ -293,6 +293,8 @@ impl ContextController {
                     .map_err(CompactionError::from)
                     .map_err(ContextError::from);
             }
+            // Its usage is recorded by effects that hold the session's usage recorder.
+            CompactionEvent::RequestCompleted(_) => return Ok(()),
             CompactionEvent::Retry(event) => {
                 return events
                     .observe(&event, cancellation)

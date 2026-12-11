@@ -62,6 +62,8 @@ pub enum CompactionEvent {
     Progress(CompactionProgress),
     Saving,
     Retry(crate::sessions::Event),
+    /// A summary request the provider completed, which is charged whatever its reply.
+    RequestCompleted(crate::sessions::Completion),
     Finished,
     Failed(String),
 }

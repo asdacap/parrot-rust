@@ -3,7 +3,7 @@
 
 use super::{EventError, EventLoadProgress};
 use crate::diagnostics::statistics::AgentStatisticsReplay;
-use parrot_domain::protocol::messages::parrot::{Event, RequestUsageRecorded};
+use parrot_domain::protocol::messages::parrot::{Event, RequestPurpose, RequestUsageRecorded};
 use parrot_domain::values::accounting::{
     AgentSessionStatistics, AgentSessionStatisticsSnapshot, AgentUsageIncrement, AgentUsageKey,
     AgentUsageTotals,
@@ -218,6 +218,8 @@ pub(super) fn replay_statistics_with_parents(
         if event.has_request_usage_recorded() {
             let request = event.request_usage_recorded();
             if requests.insert((agent.clone(), request.request_id.clone())) {
+                let measures_context =
+                    request.purpose.enum_value() != Ok(RequestPurpose::REQUEST_PURPOSE_COMPACTION);
                 agents[agent].add_own(&AgentUsageIncrement {
                     key: AgentUsageKey::from_request(
                         &request.provider,
@@ -232,8 +234,8 @@ pub(super) fn replay_statistics_with_parents(
                         output_cost: request.output_cost,
                         tool_calls: 0,
                     },
-                    context_size: Some(request.context_size),
-                    context_limit: Some(request.context_limit),
+                    context_size: measures_context.then_some(request.context_size),
+                    context_limit: measures_context.then_some(request.context_limit),
                 })?;
             }
         } else if event.has_tool_execution_started() {
