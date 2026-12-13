@@ -1682,6 +1682,7 @@ where
                             .configuration
                             .runtime
                             .exec_command_strip_leading_sleep,
+                        self.config.configuration.runtime.exec_command_summarize_stderr_on_success,
                     )),
                     steer: Arc::new(ScopedSteer { link: link.clone() }),
                     monitor_sink: Arc::new(ScopedMonitor {

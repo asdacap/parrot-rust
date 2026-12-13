@@ -478,6 +478,9 @@ impl Fixture {
             exec_command_policy: Arc::new(ExecCommandPolicy::new(
                 configuration.runtime.exec_command_reject_sleep,
                 configuration.runtime.exec_command_strip_leading_sleep,
+                configuration
+                    .runtime
+                    .exec_command_summarize_stderr_on_success,
             )),
             steer: Arc::clone(&steer),
             monitor_sink: sink.clone(),
@@ -839,47 +842,59 @@ async fn real_completion_environment_and_owned_security_capture_reach_the_launch
 
 #[tokio::test]
 async fn exec_stderr_summary_counts_inline_lines_without_changing_capture() {
-    let fixture = Fixture::new();
     let stdout = "answer\n[stderr]\nstdout stays";
-    for (stderr, lines) in [
-        ("warning one\nwarning two\n", 2),
-        ("warning one\nwarning two", 2),
-        ("warning one\r\nwarning two\r\n", 2),
-        ("warning one\n\nwarning two\n", 3),
-        ("unterminated warning", 1),
-        ("\n", 1),
+    for (fixture, summarized) in [
+        (Fixture::new(), true),
+        (
+            Fixture::with_configuration("exec_command_summarize_stderr_on_success: false\n"),
+            false,
+        ),
     ] {
-        let result = fixture
-            .exec(json!({
-                "command":"printf '%s' \"$OUT\"; printf '%s' \"$ERR\" >&2",
-                "env":{"OUT":stdout,"ERR":stderr}
-            }))
-            .await;
-        let execution = fixture
-            .launcher
-            .executions
-            .lock()
-            .unwrap()
-            .last()
-            .unwrap()
-            .clone();
-        let raw = execution.wait().await.unwrap();
-        assert_eq!(raw.stdout, stdout);
-        assert_eq!(raw.stderr, stderr);
-        assert_eq!(
-            fs::read_to_string(execution.stderr_path().unwrap()).unwrap(),
-            stderr
-        );
-        completed(
-            &result.text,
-            0,
-            &format!("s\n[stdout]\n{stdout}\n[stderr]\n<{lines} lines omitted to save context>"),
-        );
-        if !stderr.trim().is_empty() {
-            assert!(!result.text.contains(stderr), "{}", result.text);
+        for (stderr, lines) in [
+            ("warning one\nwarning two\n", 2),
+            ("warning one\nwarning two", 2),
+            ("warning one\r\nwarning two\r\n", 2),
+            ("warning one\n\nwarning two\n", 3),
+            ("unterminated warning", 1),
+            ("\n", 1),
+        ] {
+            let result = fixture
+                .exec(json!({
+                    "command":"printf '%s' \"$OUT\"; printf '%s' \"$ERR\" >&2",
+                    "env":{"OUT":stdout,"ERR":stderr}
+                }))
+                .await;
+            let execution = fixture
+                .launcher
+                .executions
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .clone();
+            let raw = execution.wait().await.unwrap();
+            assert_eq!(raw.stdout, stdout);
+            assert_eq!(raw.stderr, stderr);
+            assert_eq!(
+                fs::read_to_string(execution.stderr_path().unwrap()).unwrap(),
+                stderr
+            );
+            let shown_stderr = if summarized {
+                format!("<{lines} lines omitted to save context>")
+            } else {
+                stderr.to_owned()
+            };
+            completed(
+                &result.text,
+                0,
+                &format!("s\n[stdout]\n{stdout}\n[stderr]\n{shown_stderr}"),
+            );
+            if summarized && !stderr.trim().is_empty() {
+                assert!(!result.text.contains(stderr), "{}", result.text);
+            }
         }
+        fixture.finish().await;
     }
-    fixture.finish().await;
 }
 
 #[tokio::test]

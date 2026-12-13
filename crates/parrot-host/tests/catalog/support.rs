@@ -850,7 +850,7 @@ impl Services {
             read_only_prefixes: vec!["printf".into()],
             exec_command_yield_after: std::time::Duration::from_secs(10),
             exec_command_policy: Arc::new(
-                parrot_tools_process::process::tools::ExecCommandPolicy::new(true, false),
+                parrot_tools_process::process::tools::ExecCommandPolicy::new(true, false, true),
             ),
             steer: Arc::new(NeverSteer),
             monitor_sink: Arc::new(self.clone()),

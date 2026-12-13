@@ -218,24 +218,34 @@ fn environment_templates_reject_invalid_syntax_even_in_dormant_branches() {
 }
 
 #[test]
-fn exec_command_sleep_rejection_defaults_to_true_and_accepts_only_booleans() {
-    let settings = read(&root()).unwrap();
-    assert!(settings.exec_command_reject_sleep);
-    assert_eq!(settings.snapshot()["execCommandRejectSleep"], true);
+fn exec_command_booleans_default_to_true_and_accept_only_booleans() {
+    for (key, snapshot_key, field) in [
+        (
+            "exec_command_reject_sleep",
+            "execCommandRejectSleep",
+            (|settings| settings.exec_command_reject_sleep) as fn(&RuntimeSettings) -> bool,
+        ),
+        (
+            "exec_command_summarize_stderr_on_success",
+            "execCommandSummarizeStderrOnSuccess",
+            |settings| settings.exec_command_summarize_stderr_on_success,
+        ),
+    ] {
+        let settings = read(&root()).unwrap();
+        assert!(field(&settings));
+        assert_eq!(settings.snapshot()[snapshot_key], true);
 
-    let mut node = root();
-    node.set("exec_command_reject_sleep", scalar("false"));
-    let settings = read(&node).unwrap();
-    assert!(!settings.exec_command_reject_sleep);
-    assert_eq!(settings.snapshot()["execCommandRejectSleep"], false);
-
-    for value in ["", "yes", "null", "1"] {
         let mut node = root();
-        node.set("exec_command_reject_sleep", scalar(value));
-        assert_eq!(
-            error(&node),
-            "exec_command_reject_sleep must be true or false"
-        );
+        node.set(key, scalar("false"));
+        let settings = read(&node).unwrap();
+        assert!(!field(&settings));
+        assert_eq!(settings.snapshot()[snapshot_key], false);
+
+        for value in ["", "yes", "null", "1"] {
+            let mut node = root();
+            node.set(key, scalar(value));
+            assert_eq!(error(&node), format!("{key} must be true or false"));
+        }
     }
 }
 
