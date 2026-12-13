@@ -73,14 +73,20 @@ pub trait SteerSignal: Send + Sync {
 pub struct ExecCommandPolicy {
     reject_sleep: bool,
     strip_leading_sleep: bool,
+    summarize_stderr_on_success: bool,
     redundant_cd_tipped: AtomicBool,
 }
 
 impl ExecCommandPolicy {
-    pub fn new(reject_sleep: bool, strip_leading_sleep: bool) -> Self {
+    pub fn new(
+        reject_sleep: bool,
+        strip_leading_sleep: bool,
+        summarize_stderr_on_success: bool,
+    ) -> Self {
         Self {
             reject_sleep,
             strip_leading_sleep,
+            summarize_stderr_on_success,
             redundant_cd_tipped: AtomicBool::new(false),
         }
     }
@@ -322,6 +328,10 @@ where
                 let report: Arc<dyn ProcessReport> = Arc::new(ExecCommandReport {
                     templates: Arc::clone(&invocation.prompt_templates),
                     output_assessor: self.services.output_assessor.clone(),
+                    summarize_stderr_on_success: self
+                        .services
+                        .exec_command_policy
+                        .summarize_stderr_on_success,
                 });
                 let process = self
                     .start(
@@ -575,6 +585,7 @@ where
 struct ExecCommandReport {
     templates: Arc<PromptTemplateCatalog>,
     output_assessor: Option<Arc<dyn ProcessOutputAssessorSource>>,
+    summarize_stderr_on_success: bool,
 }
 
 impl ProcessReport for ExecCommandReport {
@@ -638,7 +649,11 @@ impl ProcessReport for ExecCommandReport {
     }
 
     fn format_result(&self, result: &ProcessResult) -> io::Result<String> {
-        if result.exit_code != 0 || result.stderr.is_empty() || result.blob_path.is_some() {
+        if !self.summarize_stderr_on_success
+            || result.exit_code != 0
+            || result.stderr.is_empty()
+            || result.blob_path.is_some()
+        {
             return output::format_result_with_templates(&self.templates, result);
         }
         let line_count = result.stderr.lines().count().to_string();

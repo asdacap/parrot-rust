@@ -209,6 +209,11 @@ exec_command_reject_sleep: true
 # Strip a leading sleep invocation from exec_command commands.
 exec_command_strip_leading_sleep: true
 
+# Replace the stderr of an exec_command command that exits 0 with a line count.
+# Set to false to always show stderr, such as when a pipeline's last command
+# exits 0 and hides an earlier command's failure.
+exec_command_summarize_stderr_on_success: true
+
 # Byte limit above which a rendered tool result spills to a saved file with a
 # first/last-lines preview instead of staying inline.
 tool_output_spill_limit_bytes: 65536

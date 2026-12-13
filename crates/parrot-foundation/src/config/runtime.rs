@@ -249,6 +249,7 @@ pub struct RuntimeSettings {
     pub exec_command_yield_after_ms: i32,
     pub exec_command_reject_sleep: bool,
     pub exec_command_strip_leading_sleep: bool,
+    pub exec_command_summarize_stderr_on_success: bool,
     /// Rendered tool result text above this byte count spills to a blob file.
     pub tool_output_spill_limit_bytes: i32,
     /// Inline process output above this byte count spills to a blob file.
@@ -316,6 +317,11 @@ impl RuntimeSettings {
             .map(|value| boolean(Some(value), "exec_command_strip_leading_sleep"))
             .transpose()?
             .unwrap_or(false);
+        let exec_command_summarize_stderr_on_success = root
+            .get("exec_command_summarize_stderr_on_success")
+            .map(|value| boolean(Some(value), "exec_command_summarize_stderr_on_success"))
+            .transpose()?
+            .unwrap_or(true);
         let tool_output_spill_limit_bytes = if root.get("tool_output_spill_limit_bytes").is_some() {
             positive_integer(
                 root,
@@ -396,6 +402,7 @@ impl RuntimeSettings {
             exec_command_yield_after_ms,
             exec_command_reject_sleep,
             exec_command_strip_leading_sleep,
+            exec_command_summarize_stderr_on_success,
             tool_output_spill_limit_bytes,
             process_output_spill_limit_bytes,
             process_output_usefulness_enabled,
@@ -468,6 +475,7 @@ impl RuntimeSettings {
             "execCommandYieldAfterMs":self.exec_command_yield_after_ms,
             "execCommandRejectSleep":self.exec_command_reject_sleep,
             "execCommandStripLeadingSleep":self.exec_command_strip_leading_sleep,
+            "execCommandSummarizeStderrOnSuccess":self.exec_command_summarize_stderr_on_success,
             "toolOutputSpillLimitBytes":self.tool_output_spill_limit_bytes,
             "processOutputSpillLimitBytes":self.process_output_spill_limit_bytes,
             "processOutputUsefulnessEnabled":self.process_output_usefulness_enabled,
